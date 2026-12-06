@@ -1,0 +1,19 @@
+goatuin
+Copyright 2026 The goatuin Authors
+
+This product includes material derived from the Atuin project:
+
+- atuinsh/atuin-ai-core@v0.4.0 (https://github.com/atuinsh/atuin-ai-core)
+  The Atuin AI system prompt text and tool descriptions and schemas are
+  transcribed for behavioral parity. The seven recorded OpenRouter scenario
+  captures under testdata/openrouter/ (byok_deepseek, non_byok_anthropic,
+  parallel_tools, suggest_command, text_only, unavailable, web_search_call)
+  are copied verbatim from test/fixtures/openrouter/ at the same tag; their
+  request bodies are the tool-schema byte oracle and their response chunks
+  are deterministic SSE decoder replay data.
+
+- atuinsh/atuin-ai (https://github.com/atuinsh/atuin-ai)
+  The server routing, TOML configuration shape, and CLI wire protocol are
+  ported for behavioral parity.
+
+The upstream repositories retain their own copyright and license terms.
