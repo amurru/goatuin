@@ -1,0 +1,25 @@
+# Build output
+/bin/
+/goatuin
+*.exe
+*.test
+*.out
+
+# Coverage
+/coverage.out
+/coverage.html
+
+# Runtime data
+*.db
+*.db-shm
+*.db-wal
+/data/
+
+# Local reference cache (survives reboots; never commit)
+/.stash/
+
+# Editor and OS files
+.DS_Store
+.idea/
+.vscode/
+*.swp
