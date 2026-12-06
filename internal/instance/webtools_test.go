@@ -2,6 +2,7 @@ package instance
 
 import (
 	"context"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -134,10 +135,13 @@ func headerValue(headers []webtools.Header, name string) string {
 	return ""
 }
 
-// TestWebToolWithoutTransportIsErrorResult proves a missing transport is an
-// error tool result, never a failed turn or a network fallback.
+// TestWebToolWithoutTransportIsErrorResult proves an explicitly nil transport
+// is an error tool result, never a failed turn or a network fallback.
 func TestWebToolWithoutTransportIsErrorResult(t *testing.T) {
-	instance := FromConfig(loadInstanceConfig(t, "[web_tools]\nbrave_api_key = \"brave-key\"\n"))
+	instance := FromConfig(
+		loadInstanceConfig(t, "[web_tools]\nbrave_api_key = \"brave-key\"\n"),
+		WithWebTransport(nil),
+	)
 	result := instance.ExecuteServerTool(context.Background(), turn.ToolCall{
 		ID:    "tu_1",
 		Name:  "web_search",
@@ -151,9 +155,34 @@ func TestWebToolWithoutTransportIsErrorResult(t *testing.T) {
 	}
 }
 
+// TestWebToolsDefaultToProductionTransport proves the production transport is
+// the default when no WithWebTransport option was supplied, while an explicit
+// nil injection still selects ErrNoTransport. It does not execute the tool, so
+// no network is touched.
+func TestWebToolsDefaultToProductionTransport(t *testing.T) {
+	configured := FromConfig(loadInstanceConfig(t, "[web_tools]\nbrave_api_key = \"brave-key\"\n"))
+	if configured.webTransportSet {
+		t.Fatal("webTransportSet = true with no WithWebTransport option")
+	}
+	if configured.webToolTransport() == nil {
+		t.Fatal("webToolTransport() = nil, want the production guarded transport")
+	}
+
+	explicitNil := FromConfig(
+		loadInstanceConfig(t, "[web_tools]\nbrave_api_key = \"brave-key\"\n"),
+		WithWebTransport(nil),
+	)
+	if !explicitNil.webTransportSet {
+		t.Fatal("webTransportSet = false after WithWebTransport(nil)")
+	}
+	if explicitNil.webToolTransport() != nil {
+		t.Fatal("webToolTransport() = non-nil, want the explicit nil to stay ErrNoTransport")
+	}
+}
+
 // TestBackendFromConfig exercises the per-model backend lookup: chat models
-// resolve to a chat-completions provider, unknown IDs and not-yet-supported
-// responses models report false.
+// resolve to a chat-completions provider, responses models resolve to the
+// Responses adapter, and unknown IDs report false.
 func TestBackendFromConfig(t *testing.T) {
 	instance := FromConfig(loadInstanceConfig(t, ""))
 
@@ -171,8 +200,16 @@ func TestBackendFromConfig(t *testing.T) {
 	if _, ok := instance.Backend("unknown-model", "session-1"); ok {
 		t.Fatal("Backend(unknown-model) = true, want false")
 	}
-	if _, ok := instance.Backend("responses-model", "session-1"); ok {
-		t.Fatal("Backend(responses-model) = true, want false until P2-01")
+
+	selected, ok = instance.Backend("responses-model", "session-1")
+	if !ok {
+		t.Fatal("Backend(responses-model) = false, want the Responses adapter")
+	}
+	if got := selected.Name(); got != "responses" {
+		t.Errorf("Name() = %q, want responses", got)
+	}
+	if got := selected.Model(); got != "responses-model" {
+		t.Errorf("Model() = %q, want responses-model", got)
 	}
 }
 
@@ -207,6 +244,54 @@ endpoint = "http://127.0.0.1:11435/v1"
 	}
 	if got := request.URL.Port(); got != "11434" {
 		t.Fatalf("duplicate model ID resolved to port %q, want the first alias (11434)", got)
+	}
+}
+
+// TestConfigBackendResponsesModelCarriesPerModelOptions proves a responses
+// model is served and its per-model sampling/reasoning configuration reaches
+// the prepared /v1/responses body through the immutable endpoint options
+// (P2-01).
+func TestConfigBackendResponsesModelCarriesPerModelOptions(t *testing.T) {
+	cfg, err := config.LoadBytes([]byte(`endpoint = "http://127.0.0.1:11434/v1"
+
+[[models]]
+alias = "remote"
+model = "responses-model"
+protocol = "responses"
+temperature = 0.2
+max_tokens = 99
+reasoning = { effort = "high", summary = "auto" }
+`))
+	if err != nil {
+		t.Fatalf("config.LoadBytes() error = %v", err)
+	}
+
+	selected, ok := FromConfig(cfg).Backend("responses-model", "session-1")
+	if !ok {
+		t.Fatal("Backend(responses-model) = false, want true")
+	}
+	request, err := selected.PrepareRequest(context.Background(), provider.ChatRequest{})
+	if err != nil {
+		t.Fatalf("PrepareRequest() error = %v", err)
+	}
+	if got := request.URL.Path; got != "/v1/responses" {
+		t.Fatalf("path = %q, want /v1/responses", got)
+	}
+
+	body, err := io.ReadAll(request.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	for _, want := range []string{
+		`"stream":true`,
+		`"store":false`,
+		`"max_output_tokens":99`,
+		`"reasoning":{"effort":"high","summary":"auto"}`,
+		`"temperature":0.2`,
+	} {
+		if !strings.Contains(string(body), want) {
+			t.Errorf("body = %s, want %s", body, want)
+		}
 	}
 }
 

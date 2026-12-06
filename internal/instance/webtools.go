@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/amurru/goatuin/internal/config"
+	guarded "github.com/amurru/goatuin/internal/provider/transport"
 	"github.com/amurru/goatuin/internal/tools"
 	"github.com/amurru/goatuin/internal/webtools"
 )
@@ -12,9 +13,10 @@ import (
 // configured keys, in the fixed order web_search then web_scrape.
 // Registration order is the wire order and the prompt-cache contract.
 //
-// The executors are the P0-20 webtools implementations; the transport was
-// injected through WithWebTransport (the HTTP surface owns the net/http
-// implementation, per blueprint 3.2).
+// The executors are the P0-20 webtools implementations. The transport is the
+// one injected through WithWebTransport (tests, or the HTTP composition root);
+// when none was injected the production guarded transport is the default. An
+// explicit nil injection keeps the loud ErrNoTransport behaviour.
 func (i *Instance) registerWebTools(cfg config.WebToolsConfig) *Instance {
 	if !cfg.Enabled() {
 		return i
@@ -23,7 +25,7 @@ func (i *Instance) registerWebTools(cfg config.WebToolsConfig) *Instance {
 	env := webtools.Env{
 		BraveAPIKey:     cfg.BraveAPIKey.Value(),
 		FirecrawlAPIKey: cfg.FirecrawlAPIKey.Value(),
-		Transport:       i.webTransport,
+		Transport:       i.webToolTransport(),
 	}
 
 	next := i
@@ -38,4 +40,14 @@ func (i *Instance) registerWebTools(cfg config.WebToolsConfig) *Instance {
 		})
 	}
 	return next
+}
+
+// webToolTransport resolves the transport the registered executors use: the
+// injected one when WithWebTransport ran (including an explicit nil), the
+// production guarded default otherwise.
+func (i *Instance) webToolTransport() webtools.Transport {
+	if i.webTransportSet {
+		return i.webTransport
+	}
+	return guarded.NewWebToolsTransport(nil)
 }

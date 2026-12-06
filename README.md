@@ -10,12 +10,14 @@
   interface on the roadmap.
 </p>
 
-**Status: P1 live.** The protocol core plus the live server are implemented,
-reviewed, and tested end to end — including against the real `atuin` CLI
-(`atuin ai inline --api-endpoint http://localhost:8080` streams turns from a
-local Ollama model through goatuin). Persistence, the admin UI, `/metrics`,
-the Responses API adapter, and the live web-tool transport are later phases
-(see [Roadmap](#roadmap)).
+**Status: P2 live.** The protocol core plus the live server and engine
+completion are implemented, reviewed, and tested end to end — including
+against the real `atuin` CLI (`atuin ai inline --api-endpoint
+http://localhost:8080` streams turns from a local Ollama model through
+goatuin). Multiturn continuation, safety escalation, hostile-stream
+robustness, fixture replay, the Responses adapter, live web tools, and
+`/metrics` (deny by default) are shipped. Persistence, the admin UI unlock
+for `/metrics`, and packaging are later phases (see [Roadmap](#roadmap)).
 
 ## Credit
 
@@ -82,20 +84,30 @@ For a hosted upstream, set `endpoint` and `api_key` (inline, `{ env = ... }`,
 or `{ cmd = ... }`) in the server config instead. Full key reference:
 [`docs/CONFIG.md`](docs/CONFIG.md).
 
-## What works today (shipped: P0 + P1)
+## What works today (shipped: P0 + P1 + P2)
 
 - **Wire parity** — chat turns, tool calls/results, streaming SSE, session
   IDs, capabilities, model catalog, and the complete pre-stream error table,
-  byte-checked against goldens and recorded fixtures.
+  byte-checked against goldens and recorded fixtures; 11 fixture files
+  across 7 scenarios replay without structural failure (P2-04).
 - **Live server** — `goatuin -config <toml>` boots and serves: TOML config
   with per-model overrides, inline/env/cmd secrets, CLI bearer auth, health
   probes (`/healthz`, `/readyz`), and graceful shutdown.
 - **Turn engine** — goroutine driver over the ported loop FSM: parallel
   server tools, per-model timeouts/retries, 60s inactivity watchdog, TTFT and
-  usage observations, disconnect drain.
-- **Debuggability** — `-dump-prompt` renders byte-identical prompts locally;
-  structured slog with a shared secret scrubber on every record.
-- **Mechanical guardrails** — `net/http` allowlist and execution-confinement
+  usage observations, disconnect drain; multiturn continuation and
+  hostile-stream robustness covered e2e (P2-06/P2-07).
+- **Upstream adapters** — chat-completions plus `/v1/responses` (per-model
+  `protocol` field, same `/api/cli/chat` route; `store: false` explicit,
+  `previous_response_id` never sent; documented-shape conformance, R3).
+- **Live web tools** — `web_search`/`web_scrape` registered per configured
+  key and executed over the live HTTP transport (P2-03); DEV-6 caps enforced
+  before any outbound call.
+- **Observability** — `/metrics` Prometheus exposition (deny by default:
+  302 to `/admin/login` until P3 admin sessions supply the allow-checker;
+  ADR 0012), plus `-dump-prompt` and structured slog with a shared secret
+  scrubber on every record.
+- **Mechanical guardrails** — `net/http` allowlist and exec-confinement
   checks run under plain `go test` and `make lint`.
 
 ## Go additions over the reference
@@ -113,11 +125,14 @@ These are deliberate, documented, and tested — not parity gaps:
 | Per-model `temperature` / `max_tokens` applied to the wire | ✅ shipped (review H2) |
 | Mechanical package-boundary + exec-confinement checks | ✅ shipped (P1-13/14, ADR 0010) |
 | Fault-isolated turn recorder seam (inspector-ready events) | ✅ shipped (P1-05, 3.11) |
-| `/v1/responses` protocol adapter | 🔲 P2 |
-| Live Brave/Firecrawl web-tool transport | 🔲 P2 (registration + executors shipped; transport stubbed) |
+| `/v1/responses` protocol adapter | ✅ shipped (P2-01/P2-02, ADR 0011; documented-shape conformance) |
+| Live Brave/Firecrawl web-tool transport | ✅ shipped (P2-03; canned-fixture shaping + fake-server transport e2e) |
+| Multiturn continuation + safety-escalation e2e | ✅ shipped (P2-06) |
+| Hostile-stream robustness e2e | ✅ shipped (P2-07) |
+| Fixture replay integration (11 files / 7 scenarios) | ✅ shipped (P2-04) |
 | Admin UI (dashboard, inspector, config editor, playground) | 🔲 P3 |
 | SQLite store + retention | 🔲 P3 |
-| `/metrics` (admin-session-only) | 🔲 P2-05 |
+| `/metrics` (admin-session-only) | ✅ shipped, deny by default (P2-05, ADR 0012; P3 admin sessions supply the unlock) |
 | Docker Compose + multi-arch releases | 🔲 P4 |
 
 Known divergences from the reference (16 MiB/400 body cap, models key order,
@@ -149,7 +164,9 @@ Architecture decision records:
   [`0007`](docs/adr/0007-link-local-metadata-ssrf-policy.md) (DEV-2),
   [`0008`](docs/adr/0008-web-tool-transport-boundary.md),
   [`0009`](docs/adr/0009-dial-time-egress-guard.md) (D30),
-  [`0010`](docs/adr/0010-mechanical-package-boundaries.md)
+  [`0010`](docs/adr/0010-mechanical-package-boundaries.md),
+  [`0011`](docs/adr/0011-responses-adapter-layout.md) (P2-01/P2-02),
+  [`0012`](docs/adr/0012-metrics-deny-by-default.md) (P2-05)
 
 Planning and review:
 

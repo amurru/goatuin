@@ -1,10 +1,13 @@
 package instance
 
 import (
+	"log/slog"
+
 	"github.com/amurru/goatuin/internal/config"
 	"github.com/amurru/goatuin/internal/domain/models"
 	"github.com/amurru/goatuin/internal/observability"
 	"github.com/amurru/goatuin/internal/provider"
+	"github.com/amurru/goatuin/internal/provider/responses"
 	"github.com/amurru/goatuin/internal/webtools"
 )
 
@@ -39,12 +42,25 @@ type Instance struct {
 	recorder     TurnRecorder
 	toolResults  ToolResultStore
 	observer     Observer
+	// metrics is the optional process-wide metrics registry. When present the
+	// controller records controller/driver-level families and derives a
+	// per-turn metrics observer (P2-05).
+	metrics *observability.Metrics
 
 	// webTransport is the injected webtools transport used by the web-tool
 	// executors registered from configuration. Blueprint 3.2 keeps net/http
-	// out of this package, so the HTTP surface (P1-03) injects
+	// out of this package, so the composition root (P1-03) injects
 	// httpapi/transport.New() instead of this package importing it.
 	webTransport webtools.Transport
+	// webTransportSet distinguishes "no transport injected" (use the
+	// production default) from an explicit WithWebTransport(nil) (keep the
+	// loud ErrNoTransport). Without it an unset seam and a test that wants
+	// the missing-transport error would be indistinguishable.
+	webTransportSet bool
+	// providerLogger feeds the Responses decoder warnings (e.g. the
+	// response.incomplete notice) into the operator log. Nil selects the
+	// decoder default; production boot injects the shared logger (review L1).
+	providerLogger *slog.Logger
 }
 
 // Option customizes a composition. Options are applied before FromConfig
@@ -60,11 +76,14 @@ func WithPrompt(settings PromptSettings) Option {
 }
 
 // WithWebTransport injects the webtools transport used by server-side web
-// tools. A nil transport makes a registered web tool return ErrNoTransport as
-// an error tool result rather than touching the network.
+// tools. An explicit nil transport makes a registered web tool return
+// ErrNoTransport as an error tool result rather than touching the network;
+// when the option is never set, FromConfig wires the production transport
+// (the guarded default) instead.
 func WithWebTransport(transport webtools.Transport) Option {
 	return func(instance *Instance) {
 		instance.webTransport = transport
+		instance.webTransportSet = true
 	}
 }
 
@@ -102,6 +121,25 @@ func WithToolResultStore(store ToolResultStore) Option {
 	}
 }
 
+// WithMetrics installs the process-wide metrics registry. The controller reads
+// it from the captured instance generation so a reload can swap the registry
+// only via a new composition generation (P2-05).
+func WithMetrics(metrics *observability.Metrics) Option {
+	return func(instance *Instance) {
+		instance.metrics = metrics
+	}
+}
+
+// WithProviderLogger injects the operator slog logger for provider decoders
+// that warn (currently the Responses incomplete-response notice). It only
+// affects FromConfig, which builds its own backends; New keeps its explicit
+// backend untouched. Nil selects the decoder default.
+func WithProviderLogger(logger *slog.Logger) Option {
+	return func(instance *Instance) {
+		instance.providerLogger = logger
+	}
+}
+
 // New builds the stateless instance: default prompt settings, no server tools,
 // the standard seven capability bindings with no prompt sections, the open
 // limiter, the inline tool-result store, the null recorder, and the null
@@ -131,7 +169,6 @@ func New(catalog models.Catalog, backend Backend, options ...Option) *Instance {
 func FromConfig(cfg *config.Config, options ...Option) *Instance {
 	instance := &Instance{
 		catalog:      cfg.Catalog(),
-		backend:      ConfigBackend(cfg),
 		prompt:       PromptSettings{DevMode: cfg.DevMode, SafetyPrompt: cfg.SafetyPrompt, ExtraGuidance: cfg.ExtraGuidance},
 		capabilities: standardBindings(),
 		limiter:      OpenLimiter(),
@@ -140,29 +177,65 @@ func FromConfig(cfg *config.Config, options ...Option) *Instance {
 		observer:     NullObserver{},
 	}
 	applyOptions(instance, options)
+	if instance.backend == nil {
+		instance.backend = ConfigBackendWithLogger(cfg, instance.providerLogger)
+	}
 	return instance.registerWebTools(cfg.WebTools)
 }
 
 // ConfigBackend builds the per-model provider lookup from the resolved config.
-// Only chat-completions models get a provider here; responses models return
-// "not ok" until the Responses adapter lands (P2-01). When two chat-completions
-// aliases share a model ID, the first configured alias wins. This is a recorded
-// divergence from the Elixir reference, whose Map keyed by model makes the last
-// duplicate win: the controller's per-model timing lookup is first-wins, so
-// keeping the backend first-wins keeps both views consistent, and aliases
-// sharing one provider ID with different endpoints are unusual. Pinned by
-// TestConfigBackendDuplicateModelIDFirstWins.
+// Both wire protocols are served: chat-completions models get the
+// openaiendpoint-backed provider and responses models get the Responses
+// adapter (P2-01). When two aliases share a model ID, the first configured
+// alias wins. This is a recorded divergence from the Elixir reference, whose
+// Map keyed by model makes the last duplicate win: the controller's per-model
+// timing lookup is first-wins, so keeping the backend first-wins keeps both
+// views consistent, and aliases sharing one provider ID with different
+// endpoints are unusual. Pinned by TestConfigBackendDuplicateModelIDFirstWins.
 func ConfigBackend(cfg *config.Config) Backend {
+	return ConfigBackendWithLogger(cfg, nil)
+}
+
+// ConfigBackendWithLogger is ConfigBackend with an explicit operator slog
+// logger for provider decoders that warn. Production boot injects the shared
+// logger via FromConfig + WithProviderLogger; tests and New-composed
+// instances use nil (decoder default).
+func ConfigBackendWithLogger(cfg *config.Config, logger *slog.Logger) Backend {
 	providers := make(map[string]provider.Provider, len(cfg.Models))
 	for index := range cfg.Models {
 		model := &cfg.Models[index]
-		if model.Protocol != config.ProtocolChatCompletions {
-			continue
-		}
 		if _, exists := providers[model.ModelID]; exists {
 			continue
 		}
-		providers[model.ModelID] = provider.NewChatCompletions(model.Options)
+		switch model.Protocol {
+		case config.ProtocolChatCompletions:
+			providers[model.ModelID] = provider.NewChatCompletions(model.Options)
+		case config.ProtocolResponses:
+			var apiKey *string
+			if model.APIKey.IsSet() {
+				value := model.APIKey.Value()
+				apiKey = &value
+			}
+			options, err := responses.NewOptions(model.Endpoint, apiKey, model.Headers, model.Body, model.ModelID)
+			if err != nil {
+				// Defense in depth: config.LoadBytes now rejects a
+				// Responses-reserved extra-body key at load time (see
+				// responses.CheckReservedFields), so a validated snapshot should
+				// never reach this branch. Keep skipping the model (fail closed)
+				// for any residual construction failure, e.g. a DNS resolution
+				// error, rather than serve a body the adapter would rewrite.
+				continue
+			}
+			var reasoning *responses.Reasoning
+			if model.Reasoning != nil {
+				reasoning = &responses.Reasoning{
+					Effort:  model.Reasoning.Effort,
+					Summary: model.Reasoning.Summary,
+				}
+			}
+			options = options.WithModelParameters(model.Temperature, model.MaxTokens, reasoning)
+			providers[model.ModelID] = responses.NewProviderWithLogger(options, logger)
+		}
 	}
 	return func(modelID, sessionID string) (provider.Provider, bool) {
 		selected, ok := providers[modelID]
@@ -240,4 +313,10 @@ func (i *Instance) Recorder() TurnRecorder {
 // Observer returns the operational observer (never nil).
 func (i *Instance) Observer() Observer {
 	return i.observer
+}
+
+// Metrics returns the optional metrics registry, or nil when the composition
+// did not install one. Callers must treat nil as "metrics disabled".
+func (i *Instance) Metrics() *observability.Metrics {
+	return i.metrics
 }

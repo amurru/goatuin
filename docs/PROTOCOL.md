@@ -1,10 +1,12 @@
 # Wire Protocol
 
-Status: **P1 live (2026-12-05).** The server shell (`internal/httpapi`),
+Status: **P2 live (2026-12-06).** The server shell (`internal/httpapi`),
 controller (`ServeChat`), goroutine driver, keepalive policy, retry policy,
-health probes, and the end-to-end suite are implemented (P1-03..P1-11).
-Everything on this page is active behavior, pinned by tests. Remaining
-wire work: `/v1/responses` upstream support (P2-01) and `/metrics` (P2-05).
+health probes, the end-to-end suite, the `/v1/responses` upstream adapter
+(P2-01/P2-02), live web-tool transport (P2-03), fixture replay integration
+(P2-04), `/metrics` (P2-05), and the multiturn/robustness e2e suites
+(P2-06/P2-07) are implemented. Everything on this page is active behavior,
+pinned by tests. Remaining wire work: admin surface (P3).
 
 The protocol is the `atuin-ai-core` v0.4.0 standalone contract consumed by the
 `atuin-ai` client. See `docs/COMPATIBILITY.md` for the supported version and
@@ -18,13 +20,13 @@ the parity labels.
 | `GET` | `/api/cli/models` | Model catalog | Live (P1-04) |
 | `GET` | `/healthz` | Liveness, unauthenticated | Live (P1-10) |
 | `GET` | `/readyz` | Readiness, unauthenticated | Live (P1-10) |
-| `GET` | `/metrics` | Reserved constant, **not registered** | P2-05 |
+| `GET` | `/metrics` | Prometheus exposition, admin-session-only | Live (P2-05) |
 | any | admin prefix (default `/admin`) | Management UI | P3 |
 
 Route constants live in `internal/httpapi/server.go`
 (`RouteChat`, `RouteModels`, `RouteHealthz`, `RouteReadyz`, `RouteMetrics`).
-`RouteMetrics` is defined but intentionally not mounted yet; until P2-05 the
-catch-all answers it with the 404 JSON below.
+P2-05 mounts `RouteMetrics`; unauthenticated scrapes get a 302 to
+`/admin/login` (deny by default, P3 supplies the allow-checker).
 
 ### D4: no 405s
 
@@ -47,7 +49,7 @@ the boundary that keeps this mux the only routing surface.
 Pinned by: `internal/httpapi/server_test.go`
 (`TestUnknownAndWrongMethodRoutesReturn404` asserting
 `{"error":"not_found","message":"No such route"}`, `TestRoutesDispatchToHandlers`,
-`TestRouteMetricsIsReserved`), `internal/httpapi/auth_test.go` (404 body
+`TestRouteMetricsRequiresAdminSession`), `internal/httpapi/auth_test.go` (404 body
 constant), and the P1-11 end-to-end 404 case (`internal/httpapi/e2e_test.go`).
 
 ### Models response
@@ -527,7 +529,210 @@ Response (goatuin to client):
 - Health: `Content-Type: text/plain; charset=utf-8` and `Cache-Control:
   no-store` on both probes (one shared `writePlain` helper sets both).
 
+## Responses upstream protocol (P2-01/P2-02)
+
+Route-agnostic: the client wire is unchanged. Both upstream protocols are
+served through the same `POST /api/cli/chat` route; the per-model `protocol`
+field (`chat_completions` default, `responses`) selects the adapter in
+`internal/instance` (`Backend(resolvedModelID, sessionID)`). No new client
+route exists, and the SSE event catalog above is identical for both.
+
+Request conversion (`internal/provider/responses/prepare.go`, ADR 0011) —
+`POST {base}/v1/responses`:
+
+- Key order is pinned: `tools` (when present, prepended) then `stream`,
+  `model`, `instructions` (omitted when there is no system prompt; there
+  always is one), `input`, `store`, then per-model parameters
+  (`max_output_tokens`, `reasoning`, `temperature`,
+  `parallel_tool_calls`), then non-reserved `extraBody` fields last.
+- `instructions` carries the system prompt. The turn-context block is
+  prepended as the **first** user item (leading layout, consistent with D1).
+- `input` items: user text ->
+  `{"role":"user","content":[{"type":"input_text","text":...}]}`;
+  assistant text -> `{"role":"assistant","content":"..."}` (a plain JSON
+  string, the documented `EasyInputMessageParam` replay shape; the content
+  list of a plain message item accepts only
+  `input_text`/`input_image`/`input_file`, and `output_text` belongs to an
+  explicit output-message item, so history text is flattened to one string);
+  assistant tool use -> one
+  `{"type":"function_call","call_id":<toolUseID>,"name":...,"arguments":<json string>}`
+  item per call (blank assistant text with calls emits only the calls);
+  tool results ->
+  `{"type":"function_call_output","call_id":<toolUseID>,"output":<content string>}`
+  items, in order. Blank-assistant-message dropping and the
+  `suggest_command` ack injection (`{"success": true}`) reuse the P0-16
+  normalization output, projected onto items.
+- Tools use the flat Responses shape
+  `{"type":"function","name":...,"description":...,"parameters":<schema>}`
+  — never the chat-completions `{"type":"function","function":{...}}`
+  nesting — in the same order as the chat-completions tool list.
+- Per-model options: `max_tokens` -> `max_output_tokens`; `reasoning` ->
+  `"reasoning":{"effort":...,"summary":...}` when set; `temperature`
+  passthrough; `"parallel_tool_calls":true` is set **only when tools are
+  present** (absent otherwise).
+- Stateless posture (D3): `"store": false` is sent explicitly on every
+  request (OpenAI defaults `store` to true); `store` is on the reserved
+  list so `extra_body` cannot re-enable it. `previous_response_id` is
+  never sent; the full conversation rides in `input`.
+- Reserved `extraBody` keys (rejected by name):
+  `stream`, `model`, `input`, `instructions`, `tools`,
+  `parallel_tool_calls`, `previous_response_id`, `store`.
+- Options validation is the P0-18 family (scheme http/https, host
+  required, DEV-2 link-local/metadata rejection, `{{api_key}}`
+  templating, `content-type: application/json` ensured); path handling
+  appends `/responses` unless already present (a full
+  `/chat/completions` base is adapted, not doubled); query string carried
+  verbatim. The guarded P1-12 dial-time transport is inherited via the
+  driver client.
+
+Byte-exact anchors (each matches a test assertion):
+
+- `{"stream":true,"model":"gpt-x","instructions":"<system>","input":[{"role":"user","content":[{"type":"input_text","text":"<turn_context>pwd</turn_context>"}]},{"role":"user","content":[{"type":"input_text","text":"hi"}]}],"store":false}`
+- Flat tools prefix
+  `{"tools":[{"type":"function","name":"lookup","description":"Look up a thing.","parameters":`
+  and suffix `"store":false,"parallel_tool_calls":true}` (with tools);
+  no `parallel_tool_calls` key without tools; `"parallel_tool_calls":true`
+  with tools.
+- `"store":false` present on every body; no `previous_response_id`
+  substring; `instructions` omitted when the system prompt is absent.
+- `function_call` / `function_call_output` items carry `call_id` equal to
+  the block ids; the ack item output is exactly `{"success": true}`.
+- Golden file `internal/provider/responses/testdata/one_user_message.json`.
+
+Pinned by: `internal/provider/responses/responses_test.go`
+(`TestGoldenOneUserMessage`, `TestPrepareRequestBodyExactWithoutTools`,
+`TestToolUseAndResultProjection`, `TestBlankAssistantTurnIsDropped`,
+`TestSuggestCommandAckInjection`, `TestToolsUseFlatResponsesShape`,
+`TestParallelToolCallsOnlyWithTools`, `TestStatelessBody`,
+`TestInstructionsOmittedWithoutSystem`,
+`TestExtraBodyAppendsAfterAdapterFields`, `TestPerModelParameters`,
+`TestEndpointURLValidation*`, `TestReservedBodyFieldsAreRejected`).
+
+Stream event mapping (`internal/provider/responses/stream.go`):
+
+| Upstream event | Adapter event |
+|---|---|
+| `response.output_text.delta` (`delta`) | TextChunk |
+| `response.reasoning_summary_text.delta` (`delta`) | ReasoningChunk |
+| `response.output_item.added` with `item.type == "function_call"` (`output_index`, `item.call_id`, `item.name`) | ToolCallStartChunk(index = `output_index`, id = `call_id`, name) |
+| `response.function_call_arguments.delta` (`output_index`, `delta`) | ToolCallInputChunk(index, delta) |
+| `response.function_call_arguments.done` (`output_index`, `arguments`) | ToolCallStopChunk(index); the `done` payload finalizes the accumulated input (authoritative over divergent deltas) |
+| `response.completed` (`response.usage`: `input_tokens`, `output_tokens`, `input_tokens_details.cached_tokens`, `input_tokens_details.cache_write_tokens`) | UsageChunk (`input_includes_cached = true`; `present = true` only when `response.usage` is present — a completed event without usage yields a not-present report, matching the chat-completions missing-usage handling) then StreamDone |
+| `response.failed` / top-level `error` (`error.code`, `error.message`) | StreamFailed: symbolic `ResponseError` codes `rate_limit_exceeded`/`slow_down` -> RateLimited; `server_error`/`server_is_overloaded` (plus defensive `server_overloaded` alias) -> Unavailable; any other symbolic value -> GenerationFailed; numeric `429`/5xx+ codes remain as a fallback for compatible providers; detail = message |
+| `response.incomplete` | Truncated success: deltas that already arrived are kept and the event's `response.usage` is reported when present; a bare incomplete (no deltas, no usage) is a zero-usage StreamDone with a warning log, so the loop's EmptyResponse retry still applies |
+| `response.created`, `response.in_progress`, `output_item.done`, `content_part.*`, `output_text.done`, reasoning summary bookkeeping, deltas for other item types | no events (skipped) |
+| SSE comment lines | no events |
+| `[DONE]` | ignored (never a terminal on this protocol) |
+| transport EOF without a terminal event | the driver's "stream ended before the response completed" transport failure |
+
+Malformed JSON decodes to StreamProcessingFailed with detail
+`undecodable provider chunk (<N> bytes): <field-path summary>` (field
+paths only, never payload text). Unknown event types are skipped without
+error (forward compatibility). The five hand-authored fixtures under
+`internal/provider/responses/testdata/*.sse` (`text_only`, `tool_call`,
+`parallel_tools`, `reasoning`, `error`) assert the exact expected event
+sequences.
+
+Pinned by: `internal/provider/responses/stream_test.go`
+(`TestTextOnlyStream`, `TestToolCallStream`,
+`TestParallelToolCallsStream`, `TestReasoningStream`,
+`TestErrorEventRateLimited`,
+`TestErrorEventSlowDownIsRateLimited`,
+`TestNumericErrorCodesRemainFallback`,
+`TestResponseFailedVariantIsGenerationFailed`,
+`TestResponseFailedSymbolicServerCodesAreUnavailable`,
+`TestUnknownEventIsSkipped`, `TestSSECommentsAreIgnored`,
+`TestDoneSentinelIsIgnored`,
+`TestEOFWithoutTerminalProducesNoTerminalEvent`,
+`TestArgumentsDoneExtendsDeltas`,
+`TestArgumentsDoneOverridesDivergentDeltas`,
+`TestCompletedClosesOpenToolUsingBufferedDeltas`,
+`TestIncompleteAfterDeltasKeepsTextAndReportsUsage`,
+`TestBareIncompleteIsEmptyDoneWithNoUsage`,
+`TestCompletedWithoutUsageIsNotPresent`,
+`TestMalformedChunkFailsTheStream`).
+
+Divergence notes specific to this surface: no Gleam reference
+implementation exists (blueprint risk R3) — the label is
+**documented-shape conformance** (OpenAI API reference event/field names,
+verified during planning and implementation), not transcribed-and-replayed
+and not recorded-capture pinned. The `response.incomplete` mapping is a
+hand-made goatuin decision, not ported behavior (see P2-02): a truncated
+success keeping arrived deltas and reporting the event's usage when present;
+only a bare incomplete maps to completed-with-empty so the loop's
+EmptyResponse retry applies.
+
+## `/metrics` exposition (P2-05, deny by default)
+
+`GET /metrics` exposes hand-rolled Prometheus text
+(`text/plain; version=0.0.4; charset=utf-8`), fed by the observer
+vocabulary plus the driver/controller hooks (provider label, retry
+attempts, keepalive writes, request outcomes). No client library; nothing
+here imports `net/http` (`internal/observability` stays off the P1-13
+allowlist). Buckets: `0.005..60` (`HistogramBuckets`).
+
+Families (all carry `# HELP`/`# TYPE`):
+
+- `goatuin_requests_total{route,outcome}` (outcomes: success, paused,
+  failed, cancelled, pre-stream error, iteration cap).
+- `goatuin_llm_calls_total{model,provider}`;
+  `goatuin_llm_failures_total{model,error_type}`;
+  `goatuin_tool_calls_total{tool,is_error}` (server tools).
+- `goatuin_turn_duration_seconds` and `goatuin_llm_ttft_seconds`
+  histograms; `goatuin_llm_tokens_total{model,direction}` (direction in
+  `input`, `output`, `cached`, `cache_creation`).
+- `goatuin_keepalive_sent_total` (delivered keepalives only);
+  `goatuin_upstream_retries_total{model}`.
+- Inspector/store leg (pairs with the 3.11 queue bound):
+  `goatuin_inspector_dropped_total`, `goatuin_inspector_queue_depth`,
+  `goatuin_store_write_seconds`.
+- Liveness/runtime: `goatuin_active_turns` (gauge around the driver
+  lifetime), `goatuin_go_goroutines`, `goatuin_go_mem_alloc_bytes`
+  (hand-rolled via `runtime.ReadMemStats`), and
+  `goatuin_build_info{version,goos,goarch}` (constant 1 gauge).
+
+Auth (3.9, OQ-2): admin session required, always — including when no
+`auth_token` is configured. The CLI bearer token does not unlock it. Nil
+(or false) checker denies by default: unauthenticated requests get 302 to
+`/admin/login` (never 401, never an open 200); P3 supplies the
+allow-checker. Wrong-method hits keep D4's 404 JSON via the method-less
+fallback.
+
+Byte-exact anchors:
+
+- `Location: /admin/login` with status 302 on deny.
+- `Content-Type: text/plain; version=0.0.4; charset=utf-8` on allow.
+- Series lines such as
+  `goatuin_requests_total{route="/api/cli/chat",outcome="success"} 1`,
+  `goatuin_llm_calls_total{model="gpt-test",provider="chat_completions"} 2`,
+  `goatuin_llm_failures_total{model="gpt-test",error_type="upstream_error"} 1`,
+  `goatuin_tool_calls_total{tool="web_search",is_error="false"} 1`,
+  `goatuin_llm_tokens_total{model="gpt-test",direction="input"} 1200`,
+  `goatuin_keepalive_sent_total 1`,
+  `goatuin_upstream_retries_total{model="gpt-test"} 1`,
+  `goatuin_inspector_dropped_total 1`,
+  `goatuin_inspector_queue_depth 7`,
+  `goatuin_active_turns 1`,
+  `goatuin_build_info{version="v1.2.3",goos="linux",goarch="amd64"} 1`.
+
+Pinned by: `internal/httpapi/metrics_test.go`
+(`TestMetricsHandlerDeniesUnauthenticated` — 302 plus
+`Location: /admin/login`, explicit-deny parity;
+`TestMetricsHandlerServesAllowedExposition` — HELP/TYPE per family plus
+the series lines above; `TestMetricsMountedOnServerWithAllowChecker`;
+`TestMetricsMountedOnServerDeniesByDefault`;
+`TestMetricsSinkCountsOnlyDeliveredKeepalives`),
+`internal/httpapi/server_test.go` (`TestRouteMetricsRequiresAdminSession`),
+`internal/observability/metrics_test.go`
+(`TestMetricsScriptedTurnIncrementsEveryFamily`,
+`TestMetricsExpositionIsPrometheusSane`,
+`TestRequestOutcomeMapping`,
+`TestMetricsEmptyRegistryHasAllFamilies`).
+See ADR 0012 for the deny-by-default seam.
+
 ## Divergence notes
+
+
 
 - **DEV-1 safety escalation** is visible on `suggest_command` inputs only.
 - **Concise prompt flag** is opt-in and default-off; see
@@ -541,9 +746,11 @@ Response (goatuin to client):
   the reference's framework default of 8 MiB with 413.
 - **Wrong-method routing (D4)**: wrong-method requests get the 404
   `not_found` JSON, never 405.
-- **`/metrics` is admin-session-only** when it lands (P2-05); the CLI bearer
-  token does not unlock it. Until then the route is an unregistered constant
-  and answers the 404 JSON.
+- **`/metrics` is admin-session-only** (P2-05, ADR 0012): unauthenticated
+  scrapes get 302 to `/admin/login`; the CLI bearer token does not unlock
+  it. Until P3 the checker denies by default, so the route is mounted but
+  locked. Pinned by `TestMetricsHandlerDeniesUnauthenticated` and
+  `TestMetricsMountedOnServerDeniesByDefault`.
 - **Session-ID strictness**: a non-string `session_id` is a 400 decode error;
   the reference also rejects it (only the `DecodeError` wording differs).
   Documented in `docs/COMPATIBILITY.md`.

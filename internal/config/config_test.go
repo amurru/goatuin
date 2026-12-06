@@ -526,6 +526,61 @@ protocol = "banana"
 	assertError(t, err, `Invalid config for model "bad": protocol must be "chat_completions" or "responses", got "banana"`)
 }
 
+// TestResponsesReservedBodyFieldsRejectedAtLoad is the M1 load-time gate: a
+// protocol="responses" model that overrides an adapter-owned body key must fail
+// boot with its alias and the key, not load and be silently dropped at runtime.
+func TestResponsesReservedBodyFieldsRejectedAtLoad(t *testing.T) {
+	// The full Responses reserved set, kept explicit here so the test is an
+	// independent oracle: dropping a key from the adapter's list fails this.
+	for _, key := range []string{
+		"stream",
+		"model",
+		"input",
+		"instructions",
+		"tools",
+		"parallel_tool_calls",
+		"previous_response_id",
+		"store",
+	} {
+		t.Run(key, func(t *testing.T) {
+			content := fmt.Sprintf(`endpoint = "http://127.0.0.1:11434/v1"
+
+[[models]]
+alias = "resp"
+model = "m"
+protocol = "responses"
+
+[models.body]
+%s = true
+`, key)
+			_, err := loadString(t, content)
+			assertError(t, err, fmt.Sprintf(
+				`Invalid config for model "resp": request body field %q is set by the adapter and cannot be overridden`,
+				key,
+			))
+		})
+	}
+}
+
+// TestResponsesNonReservedBodyAllowed keeps the chat-completions reserved
+// behaviour untouched: a non-reserved field still loads for a responses model.
+func TestResponsesNonReservedBodyAllowed(t *testing.T) {
+	content := `endpoint = "http://127.0.0.1:11434/v1"
+
+[[models]]
+alias = "resp"
+model = "m"
+protocol = "responses"
+
+[models.body]
+tool_choice = "auto"
+`
+	config := mustLoad(t, content)
+	if len(config.Models[0].Body) != 1 || config.Models[0].Body[0].Name != "tool_choice" {
+		t.Fatalf("body = %+v, want tool_choice", config.Models[0].Body)
+	}
+}
+
 func TestSchemaVersionTooNew(t *testing.T) {
 	_, err := loadString(t, minimalConfig("schema_version = 2"))
 	assertError(t, err, "config schema version 2 is newer than this binary supports (1); upgrade goatuin")

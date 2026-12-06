@@ -9,6 +9,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/amurru/goatuin/internal/provider/openaiendpoint"
+	"github.com/amurru/goatuin/internal/provider/responses"
 )
 
 // Load reads, parses, resolves secrets, and validates a TOML configuration.
@@ -463,6 +464,14 @@ func buildModel(raw any, globalEndpoint string, globalAPIKey Secret, request Req
 	}
 	if protocol == ProtocolChatCompletions {
 		body = mergeBody(request.Body, body)
+	} else if protocol == ProtocolResponses {
+		// The Responses adapter owns these keys and refuses to build Options
+		// when one is overridden. Validate here so a misconfigured model fails
+		// boot with its alias instead of being silently dropped by
+		// instance.ConfigBackend at runtime.
+		if err := responses.CheckReservedFields(body); err != nil {
+			return Model{}, modelError(alias, err.Error())
+		}
 	}
 
 	var temperature *float64

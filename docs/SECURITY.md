@@ -1,10 +1,11 @@
 # Security
 
-Status: **P1 live (2026-12-05).** This document describes the security posture
-of the live P1 server - the HTTP routes and CLI bearer auth, the TOML
-configuration loader and secret resolution, the upstream driver, and structured
-logging - on top of the P0 protocol core. The admin UI, persistence, metrics,
-and the web-tool HTTP transport are later phases and are marked as such.
+Status: **P2 live (2026-12-06).** This document describes the security posture
+of the live P2 server - the HTTP routes and CLI bearer auth, the TOML
+configuration loader and secret resolution, the upstream driver (both
+adapters), structured logging, the live web-tool transport, fixture replay,
+and `/metrics` - on top of the P0 protocol core. The admin UI and persistence
+are later phases and are marked as such.
 
 ## Trust model
 
@@ -29,11 +30,11 @@ summary.
 | ID | Deviation | Status |
 |---|---|---|
 | DEV-1 | Hardened safety scanner: detection fires on the dangerous construct, no tier-one keyword gate, no weakening opt-out. | **Implemented (P0-06).** |
-| DEV-2 | Per-model base URLs resolving to link-local or cloud-metadata addresses are rejected; loopback and RFC1918 stay allowed. | **Implemented in endpoint validation (P0-18/P1-01).** Boot errors are live, and the dial-time guard (P1-12, ADR 0009) re-checks every connection; the Responses adapter inherits it in P2-01. |
+| DEV-2 | Per-model base URLs resolving to link-local or cloud-metadata addresses are rejected; loopback and RFC1918 stay allowed. | **Implemented in endpoint validation (P0-18/P1-01).** Boot errors are live, the dial-time guard (P1-12, ADR 0009) re-checks every connection; both adapters (`openaiendpoint` and `responses`) inherit it (P2-01). |
 | DEV-3 | Admin `POST /login` bodies capped at 4 KiB. | Planned, P3-03/P3-04. |
 | DEV-4 | One shared credential scrubber for logs, inspector, dashboard, and the config-editor warning feed. | **Implemented for the live path (P1-09/P1-05).** The logger and inspector-payload paths share one scrubber; the dashboard and config-editor legs land with P3-05/P3-06/P3-07. |
 | DEV-5 | Client-supplied identifiers (`invocation_id`, User-Agent version token) are single-line-escaped before logging or inspection. | **Implemented (P1-03/P1-09/P1-05).** The log fields and the inspector `RequestReceived` payload are sanitized and length-capped; the raw values stay available for upstream use. |
-| DEV-6 | Web-tool input caps: `query` <= 2,048 bytes, `url` <= 8,192 bytes; over-limit inputs become error tool results with no outbound call. | **Implemented (P0-20).** |
+| DEV-6 | Web-tool input caps: `query` <= 2,048 bytes, `url` <= 8,192 bytes; over-limit inputs become error tool results with no outbound call. | **Implemented (P0-20) and live (P2-03).** The live loop re-checks nothing new: the executor entry still rejects before key lookup and transport (P2-06 e2e pins a mid-turn > 2 KiB query producing `web_search query exceeds 2048-byte limit` with zero outbound HTTP). |
 
 ## Safety scanner: advisory only, hardened by default
 
@@ -86,7 +87,24 @@ The guarantees are lexical only. The mitigations are the advisory escalation
 above plus the client's own execution-confirmation UX. Do not report these
 residuals as parity defects.
 
-## SSRF and model-endpoint policy (DEV-2)
+## SSRF and web-tool trust boundary (DEV-2, D14)
+
+goatuin itself makes outbound requests only to:
+
+- Operator-configured per-model base URLs (both adapters: chat-completions
+  and Responses).
+- The two fixed web-tool hosts, `api.search.brave.com` and
+  `api.firecrawl.dev`.
+
+The `web_scrape` target URL is fetched by Firecrawl's service, not by goatuin,
+so the engine never fetches a user- or model-supplied URL. The classical
+"server fetches an arbitrary user URL" SSRF does not exist in v1. D14 trust
+boundary, live at P2-03: only the two fixed hosts above are ever dialed by
+goatuin; scrape targets are fetched by Firecrawl; operator base URLs remain
+operator-trusted (parity: the original does not block); DEV-2 validation plus
+the P1-12 dial-time guard still apply to every model dial on both adapters;
+DEV-6 caps (`query` <= 2,048 bytes, `url` <= 8,192 bytes) still gate the
+executors before any key lookup or transport call.
 
 goatuin makes outbound requests only to:
 
@@ -131,7 +149,10 @@ operator-owned, so the practical exposure remains a compromised admin session
 or a deliberately hostile config. The guard is per connection rather than a DNS
 cache; repeated dials re-resolve, which is cheap and avoids stale answers.
 
-## Web-tool input caps (DEV-6, implemented)
+## Web-tool input caps (DEV-6, implemented) and canned-fixture scope
+
+`internal/webtools` applies two byte caps at the executor entry, before any
+credential lookup and before any transport call:
 
 `internal/webtools` applies two byte caps at the executor entry, before any
 credential lookup and before any transport call:
@@ -148,6 +169,14 @@ tool result: the turn continues and the model sees the exact message. The P0-20
 tests cover the exact 2,048/8,192-byte boundaries (allowed), one byte over
 (rejected), multibyte rune cases, and a spy transport that fails the test if it
 is called on a breach.
+
+Canned-fixture scope (P2-03): Brave/Firecrawl response *shaping* is proven
+against canned JSON bodies (P0-20), not against the live APIs. The live
+transport (10s Brave / 35s Firecrawl timeouts, query-string preservation) is
+proven against fake servers at P2-03 and e2e. Live-API drift - field renames,
+new envelopes, new status codes - is out of scope and surfaces as an error
+tool result (`Search failed: ...` / `Scrape failed: ...` family), never a
+failed turn.
 
 ## Secret handling
 
@@ -202,13 +231,14 @@ At P1 the rule is implemented in the live logging path and the pure layers:
 - The P1 logging and redaction tests, and the P1-11/P2-07 end-to-end tests,
   must keep asserting that upstream bodies never appear in SSE output.
 
-## `/metrics` authentication (future, P2-05)
+## `/metrics` authentication (live, P2-05)
 
-`GET /metrics` will require an authenticated admin session, **always**,
+`GET /metrics` requires an authenticated admin session, **always**,
 including when `auth_token` is unset. The CLI bearer token does not unlock it.
-Unauthenticated requests redirect to the admin login (302). There is no
-`metrics_public` option and no open-by-default mode. The metric families expose
-model names and token volumes, not prompts or conversation content.
+Unauthenticated requests get 302 to `/admin/login` (deny by default; P3
+supplies the real allow-checker). There is no `metrics_public` option and no
+open-by-default mode. The metric families expose model names and token volumes,
+not prompts or conversation content.
 
 This supersedes the earlier "bearer-gated when configured, open otherwise"
 policy; see blueprint OQ-2 and the amended D5.
@@ -221,17 +251,18 @@ policy; see blueprint OQ-2 and the amended D5.
 | TOML config loading, validation, secrets, DEV-2 boot errors | **Implemented** | P1-01 |
 | Live provider driver, timeouts, retries, keepalive, structured logging | **Implemented** | P1-06 to P1-09 |
 | Concise prompt operator key and controller wiring | **Implemented** | P1-01, P1-05 |
-| `/v1/responses` adapter | Not implemented | P2-01, P2-02 |
-| Web-tool registration and executors | **Registration live**; the live HTTP transport is P2-03 | P1-02, P2-03 |
-| `/metrics` | Not implemented | P2-05 |
+| `/v1/responses` adapter (request conversion + stream parsing) | **Implemented** | P2-01, P2-02 |
+| Web-tool registration and executors | **Implemented and live** (registration since P1-02; executors P0-20; live HTTP transport P2-03) | P1-02, P2-03 |
+| `/metrics` | **Implemented (deny by default; allow-checker lands with P3 admin sessions)** | P2-05 |
 | SQLite store, schema, retention | Not implemented | P3-01, P3-02 |
 | Admin auth, dashboard, inspector, config editor, playground, usage charts | Not implemented (inspector payload capture is emitted) | P3-03 to P3-10 |
 | Packaging, compose, images, release binaries | Not implemented | P4-01 to P4-03 |
 
-The P1 server is live: the binary boots from `-config`, loads and validates the
+The P2 server is live: the binary boots from `-config`, loads and validates the
 TOML file, serves the CLI routes with the configured bearer token, drives turns
-through the upstream provider, and emits structured logs. The admin surface,
-database, `/metrics`, and the live web-tool transport are not implemented yet.
+through either upstream adapter, executes live web tools, replays all recorded
+fixtures, exposes `/metrics` (locked until P3 admin sessions arrive), and emits
+structured logs. The admin surface and database are not implemented yet.
 
 ## Operational limits (live, P1)
 

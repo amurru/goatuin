@@ -22,8 +22,9 @@ const (
 	RouteHealthz = "/healthz"
 	// RouteReadyz is the unauthenticated readiness probe (P1-10).
 	RouteReadyz = "/readyz"
-	// RouteMetrics is reserved for the admin-only metrics endpoint (P2-05).
-	// It is defined here but intentionally not registered yet.
+	// RouteMetrics is the admin-only metrics endpoint (P2-05). It is mounted
+	// but deny-by-default: the handler answers 302 to /admin/login until P3
+	// admin sessions supply the allow-checker (ADR 0012).
 	RouteMetrics = "/metrics"
 )
 
@@ -120,6 +121,12 @@ type Options struct {
 	Readiness      []ReadinessCheck
 	Chat           ChatHandler
 	Models         ModelsHandler
+	// Metrics is the process metrics registry served on /metrics. A nil
+	// registry still mounts the endpoint with empty families.
+	Metrics *observability.Metrics
+	// MetricsAuth gates /metrics on an authenticated admin session. Nil denies
+	// every request: admin sessions do not exist until P3 (blueprint 3.9).
+	MetricsAuth AuthChecker
 }
 
 // Server is the CLI HTTP surface: routing, auth, request scope, body handling,
@@ -130,6 +137,7 @@ type Server struct {
 	handler http.Handler
 	chat    ChatHandler
 	models  ModelsHandler
+	metrics *MetricsHandler
 }
 
 // New builds the server shell. Invalid wiring is reported as an error rather
@@ -148,8 +156,9 @@ func New(options Options) (*Server, error) {
 	}
 
 	server := &Server{
-		chat:   options.Chat,
-		models: options.Models,
+		chat:    options.Chat,
+		models:  options.Models,
+		metrics: NewMetricsHandler(MetricsOptions{Registry: options.Metrics, Auth: options.MetricsAuth}),
 	}
 
 	health := NewHealth(snapshotConfigSource{source: options.SnapshotSource}, options.Readiness...)
@@ -177,14 +186,18 @@ func (server *Server) newMux(health *Health) *http.ServeMux {
 	mux.HandleFunc("GET "+RouteModels, server.serveModels)
 	mux.HandleFunc(RouteModels, notFound)
 
+	// Metrics is always mounted; its handler enforces the admin-session gate
+	// (302 to admin login) and P2 wiring deliberately supplies no allow-checker.
+	mux.HandleFunc("GET "+RouteMetrics, server.metrics.ServeMetrics)
+	mux.HandleFunc(RouteMetrics, notFound)
+
 	health.Mount(mux)
 	// Health's method-scoped patterns otherwise let ServeMux auto-answer a
 	// wrong method with 405; these method-less fallbacks keep D4's 404 shape.
 	mux.HandleFunc(RouteHealthz, notFound)
 	mux.HandleFunc(RouteReadyz, notFound)
 
-	// Catch-all: unknown paths, wrong methods with no closer fallback, and
-	// /metrics until P2-05 registers it.
+	// Catch-all: unknown paths and wrong methods with no closer fallback.
 	mux.HandleFunc("/", notFound)
 
 	return mux

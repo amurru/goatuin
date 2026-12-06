@@ -2878,7 +2878,8 @@ reproduce (same scenarios, same expected values); file paths are under the repo 
     header `authorization: Bearer {{api_key}}` when a key is configured, explicit headers
     replace; `{{api_key}}` templating; `content-type: application/json` ensured; reserved
     extra-body keys: `stream`, `model`, `input`, `instructions`, `tools`,
-    `parallel_tool_calls`, `store`.
+    `parallel_tool_calls`, `previous_response_id` (reserved although the
+    pre-P2 list omitted it: statelessness forbids it), `store`.
   - Body: `{"tools"?,"stream":true,"model":...,"instructions":<system prompt>,
     "input":[...],"store":false,...extraBody}` (tools prepended; key order pinned).
     `instructions` carries the system prompt; omitted when there is none (there always
@@ -2890,7 +2891,8 @@ reproduce (same scenarios, same expected values); file paths are under the repo 
   - `input` items: turn-context block prepended as the **first** user item (leading layout,
     consistent with D1); history projection:
     user text -> `{"role":"user","content":[{"type":"input_text","text":...}]}`;
-    assistant text -> `{"role":"assistant","content":[{"type":"output_text","text":...}]}`;
+    assistant text -> `{"role":"assistant","content":"..."}` (plain string,
+    the documented replay shape);
     assistant tool use -> one `{"type":"function_call","call_id":<toolUseID>,"name":...,
     "arguments":<json string>}` item per call (blank assistant text with calls emits only
     the calls; blank-assistant-message dropping and suggest_command ack injection reuse
@@ -2908,8 +2910,10 @@ reproduce (same scenarios, same expected values); file paths are under the repo 
   - A one-user-message request yields exactly
     `{"tools":[...],"stream":true,"model":"gpt-x","instructions":"<system>","input":[
     {"role":"user","content":[{"type":"input_text","text":"<turn_context>..."}]},
-    {"role":"user","content":[{"type":"input_text","text":"hi"}]}],"store":false}`
-    (ordering pinned; golden file).
+    `{"role":"user","content":[{"type":"input_text","text":"hi"}]}],"store":false,"parallel_tool_calls":true}`
+    (ordering pinned; golden file; `parallel_tool_calls` is present because
+    the example carries tools — behavior wins: it is set whenever tools are
+    present).
   - An assistant tool_use + user tool_result history projects to
     `function_call` + `function_call_output` items with `call_id` equal to the block ids.
   - Reserved extra-body key rejected by name; endpoint path handling mirrors P0-18's test
@@ -2939,8 +2943,11 @@ reproduce (same scenarios, same expected values); file paths are under the repo 
     `input_tokens_details.cached_tokens`, `input_tokens_details.cache_write_tokens`) ->
     UsageChunk (input_includes_cached = true, present = true) followed by StreamDone.
   - `response.failed` / top-level `error` events (`error.code`, `error.message`) ->
-    StreamFailed: HTTP-ish `code` "429" -> RateLimited; 5xx -> Unavailable; else
-    GenerationFailed; detail = message.
+    StreamFailed: symbolic `ResponseError` codes `rate_limit_exceeded` /
+    `slow_down` -> RateLimited; `server_error` / `server_is_overloaded`
+    (plus defensive `server_overloaded` alias) -> Unavailable; any other
+    symbolic value -> GenerationFailed; numeric `429` / 5xx+ codes remain as
+    a fallback for compatible providers; detail = message.
   - `response.incomplete` -> StreamDone with zero usage + a warning log (treated as
     completed-with-empty so the loop's EmptyResponse retry applies). **Label: hand-made
     decision** - this mapping is a goatuin choice, not a ported behavior (no reference
@@ -2964,8 +2971,10 @@ reproduce (same scenarios, same expected values); file paths are under the repo 
     independent stops in index order.
   - `reasoning.sse`: reasoning_summary_text deltas then text deltas; reasoning and text
     accumulate separately.
-  - `error.sse`: `error` event with code 429 -> StreamFailed(RateLimited); `response.
-    failed` variant -> GenerationFailed.
+  - `error.sse`: `error` event with symbolic code `rate_limit_exceeded` ->
+    StreamFailed(RateLimited); `response.failed` variants ->
+    GenerationFailed for other symbolic values, Unavailable for the
+    server subset.
   - Unknown event types are skipped without error (forward compatibility).
 - **Mirrors**: none; the *downstream* contract (AdapterEvent -> stream FSM -> loop) is
   already pinned by P0-13/P0-15, so Responses streams feed the identical engine.
@@ -2981,8 +2990,14 @@ reproduce (same scenarios, same expected values); file paths are under the repo 
 - **Objective**: Wire P0-20 executors into the instance as server tools with the real HTTP
   transport; document the SSRF surface.
 - **Dependencies**: P0-20, P1-02, P1-06.
-- **Files**: `internal/webtools/transport.go` (injected `http.Client`, 10s/35s timeouts,
-  query-string preservation), `internal/instance/webtools.go` + e2e tests.
+- **Files**: `internal/provider/transport/webtool.go` (production guarded
+  default + injected `http.Client`, 10s/35s timeouts, query-string
+  preservation, fixed-host allowlist), `internal/instance/webtools.go` + e2e
+  tests. Divergence recorded: the adapter lives in
+  `internal/provider/transport` behind the `internal/httpapi/transport`
+  facade, not at the blueprint's `internal/webtools/transport.go`, because
+  3.2 confines `net/http` out of `internal/webtools` and `internal/instance`
+  cannot import the HTTP surface (ADR 0008).
 - **Behavior** (exact): registration per configured key in the fixed order (search before
   scrape); execution in driver tool goroutines; tool results stream inline
   (`tool_result` events with the shaped, XML-wrapped, preamble-headed content); errors
@@ -2992,10 +3007,11 @@ reproduce (same scenarios, same expected values); file paths are under the repo 
   only to (a) operator-configured per-model base URLs and (b) the two fixed hosts
   `api.search.brave.com` / `api.firecrawl.dev`. The `web_scrape` target URL is fetched by
   Firecrawl's service, not by goatuin - so the engine never fetches user-supplied URLs.
-  Per-model base URLs are operator config (same trust level as the file itself) and are
-  NOT filtered; this parity decision (the original does not block) is recorded in
-  `README` security notes, with a hardening note for future versions (optional
-  `allow_private_upstreams = false` flag, deferred).
+  Per-model base URLs are operator config (same trust level as the file itself) and
+  carry the DEV-2/D30 link-local/metadata rejection at config time and dial time
+  (loopback/RFC1918 stay allowed for local engines); the "NOT filtered" parity
+  posture of earlier revisions is superseded by that enforced register entry
+  (see D14, ADRs 0007/0009).
 - **Acceptance criteria**:
   - Fake Brave/Firecrawl servers: a scripted `web_search` tool call mid-turn produces
     tool_call -> tool_result frames with the exact shaped content; a 429 from Brave

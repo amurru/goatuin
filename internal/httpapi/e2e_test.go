@@ -871,7 +871,7 @@ func TestE2E404RouteShape(t *testing.T) {
 		{http.MethodGet, "/does-not-exist"},
 		{http.MethodGet, RouteChat},
 		{http.MethodPost, RouteModels},
-		{http.MethodGet, RouteMetrics},
+		{http.MethodPost, RouteMetrics},
 		{http.MethodPost, RouteHealthz},
 	}
 	for _, testCase := range cases {

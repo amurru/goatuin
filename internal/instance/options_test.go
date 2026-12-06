@@ -1,13 +1,36 @@
 package instance
 
 import (
+	"log/slog"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/amurru/goatuin/internal/config"
 	"github.com/amurru/goatuin/internal/domain/models"
 	"github.com/amurru/goatuin/internal/domain/usage"
 	"github.com/amurru/goatuin/internal/provider"
 )
+
+// syncBuffer is a goroutine-safe strings.Builder for capturing slog output in
+// tests.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 // TestOptionsAndGetters pins the composition options and accessor surface:
 // every With* option takes effect, nil recorder/observer decay to the null
@@ -96,5 +119,37 @@ func TestOptionsAndGetters(t *testing.T) {
 
 	if err := (LimitCheckError{Detail: "x"}).Error(); err != "x" {
 		t.Fatalf("LimitCheckError.Error() = %q, want the detail", err)
+	}
+}
+
+// TestFromConfigRoutesProviderLoggerToResponsesBackend proves the operator
+// logger injected via WithProviderLogger reaches the Responses decoder: an
+// incomplete event's warning is recorded by the configured logger instead of
+// the decoder default (review L1 follow-up).
+func TestFromConfigRoutesProviderLoggerToResponsesBackend(t *testing.T) {
+	cfg, err := config.LoadBytes([]byte(`endpoint = "http://127.0.0.1:11434/v1"
+
+[[models]]
+alias = "remote"
+model = "responses-model"
+protocol = "responses"
+`))
+	if err != nil {
+		t.Fatalf("config.LoadBytes() error = %v", err)
+	}
+
+	var logs syncBuffer
+	handler := slog.NewTextHandler(&logs, nil)
+	inst := FromConfig(cfg, WithProviderLogger(slog.New(handler)))
+
+	selected, ok := inst.Backend("responses-model", "session-1")
+	if !ok {
+		t.Fatal("Backend(responses-model) = false, want true")
+	}
+	decoder := selected.NewStreamDecoder()
+	decoder.Push([]byte("data: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n"))
+
+	if !strings.Contains(logs.String(), "max_output_tokens") {
+		t.Fatalf("operator log missing the incomplete warning; log = %q", logs.String())
 	}
 }

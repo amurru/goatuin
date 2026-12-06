@@ -1,11 +1,12 @@
 # Compatibility and parity provability
 
-Status: **P1 live (2026-12-05).** This page states what goatuin claims, how
+Status: **P2 live (2026-12-06).** This page states what goatuin claims, how
 each claim is proven, and where it deliberately differs. It covers the live
 server (P1-03..P1-11: routes, controller, driver, keepalives, retries,
-health probes, e2e suite) on top of the protocol core from P0. The Responses
-adapter, web-tool live registration, admin surface, and packaging are later
-phases and are labeled as such.
+health probes, e2e suite) plus P2 engine completion (P2-01..P2-07:
+Responses adapter, live web tools, fixture replay, multiturn and robustness
+e2e, `/metrics`). The admin surface and packaging are later phases and are
+labeled as such.
 
 ## Pinned reference and supported wire protocol
 
@@ -35,8 +36,9 @@ Supported upstream protocols:
 
 - OpenAI-compatible `POST {base}/chat/completions`: **P0 implements the pure
   projection, encoding, and decoder.** The live HTTP client is P1.
-- OpenAI `POST {base}/responses`: **P2.** Documented-shape conformance only;
-  no reference implementation or recorded captures exist.
+- OpenAI `POST {base}/responses`: **implemented (P2-01/P2-02).**
+  Documented-shape conformance only; no reference implementation or recorded
+  captures exist.
 
 ## Parity-provability labels
 
@@ -72,7 +74,7 @@ captures carry a single user message and no system prompt; the two
 `unavailable` captures are synthetic with empty bodies. `TestNoFixtureSystemPromptOracle`
 and `TestFixturesContainNoSystemPromptOracle` pin that negative finding.
 
-### Recorded-capture pinned
+### Recorded-capture pinned (extended at P2-04)
 
 The chat-completions decoder is replayed against the vendored captures: 11
 files across 7 scenario directories (`text_only`, `suggest_command`,
@@ -82,17 +84,53 @@ files across 7 scenario directories (`text_only`, `suggest_command`,
 `TestFixtureReplayIsDeterministic` pin the event sequences, the heartbeat
 comments, the nullable Fireworks usage, the error chunk with
 `metadata.provider_name`, the BYOK cost path, and the byte identity of the
-fixture files.
+fixture files. P2-04 adds the integration layer: `TestReplayScenarioSetMatchesReference`
+(11 files across the scenario set), `TestReplayEveryFixtureFile` (every file
+decodes without `StreamProcessingFailed`, skeleton counts per scenario), and
+`internal/httpapi/upstream_bytes_test.go` (our serialized tools array is
+byte-identical to the fixture's after the three-description normalization;
+`parallel_tool_calls` absent from our chat-completions body per D1; headers
+compared minus `authorization`).
 
-### Documented-shape conformance
+### Documented-shape conformance (Responses surface: implemented at P2)
 
 Used where no reference implementation or capture exists. The expectation is
 the current OpenAI API reference and hand-authored fixtures. This label does
 **not** claim provider-specific behavior beyond OpenAI's documented event set.
 
-- `/v1/responses` request conversion and stream parsing: **P2**, not
-  implemented at P0. Five hand-authored fixtures are planned; unknown event
-  types are skipped for forward compatibility.
+- `/v1/responses` request conversion: key order `tools?, stream, model,
+  instructions, input, store, per-model params..., extraBody`; flat tools
+  shape `{"type":"function","name":...}`; `"store": false` explicit;
+  `"parallel_tool_calls":true` only with tools; `previous_response_id`
+  never sent; assistant history replays as plain string message content
+  (`{"role":"assistant","content":"..."}`). Pinned by `TestGoldenOneUserMessage`
+  (`internal/provider/responses/testdata/one_user_message.json`),
+  `TestPrepareRequestBodyExactWithoutTools`
+  (`{"stream":true,"model":"gpt-x","instructions":"<system>",...,"store":false}`),
+  `TestToolsUseFlatResponsesShape`, `TestParallelToolCallsOnlyWithTools`,
+  `TestStatelessBody`, `TestInstructionsOmittedWithoutSystem`.
+- `/v1/responses` stream parsing: `response.output_text.delta` ->
+  TextChunk, `response.reasoning_summary_text.delta` -> ReasoningChunk,
+  `response.output_item.added` (function_call) -> ToolCallStartChunk,
+  `response.function_call_arguments.delta/done` -> Input/Stop (done is
+  authoritative), `response.completed` -> UsageChunk (present only when
+  `response.usage` is present) + StreamDone, `response.failed` / `error` ->
+  StreamFailed (symbolic `rate_limit_exceeded`/`slow_down` -> RateLimited,
+  `server_error`/`server_is_overloaded` (+ defensive `server_overloaded`
+  alias) -> Unavailable, else GenerationFailed, numeric 429/5xx fallback),
+  `response.incomplete` -> truncated success keeping deltas and reporting the
+  event's usage when present (bare incomplete -> completed-with-empty, a
+  hand-made goatuin decision, P2-02), unknown events skipped, `[DONE]`
+  ignored. Five hand-authored fixtures under
+  `internal/provider/responses/testdata/*.sse` (`text_only`, `tool_call`,
+  `parallel_tools`, `reasoning`, `error`) replay with exact expected event
+  sequences (`TestTextOnlyStream`, `TestToolCallStream`,
+  `TestParallelToolCallsStream`, `TestReasoningStream`,
+  `TestErrorEventRateLimited`, `TestResponseFailed*`,
+  `TestUnknownEventIsSkipped`, `TestIncompleteAfterDeltasKeepsTextAndReportsUsage`,
+  `TestBareIncompleteIsEmptyDoneWithNoUsage`).
+- Providers that deviate from OpenAI's event vocabulary are a known unknown
+  (R3).
 
 ### Canned-fixture coverage
 
@@ -100,8 +138,18 @@ Used for server-side web tools. Brave and Firecrawl response shaping is proven
 against canned JSON bodies, not against the live APIs. Live API drift (field
 renames, new envelopes) is out of scope for the proof and surfaces as an error
 tool result, never a failed turn. The executors and the DEV-6 input caps exist
-at P0; per-key registration is live since P1-02 and the live HTTP transport
-wiring is P2-03.
+at P0 (`web_search query exceeds 2048-byte limit`,
+`web_scrape url exceeds 8192-byte limit`, zero-transport-on-breach pinned);
+per-key registration is live since P1-02; the live HTTP transport wiring is
+implemented at P2-03 (10s Brave / 35s Firecrawl timeouts, fake-server e2e for
+tool_call -> tool_result frames, 429 -> error tool result with turn
+continuation, tool order `suggest_command, web_search, web_scrape, <client
+tools>` in the captured upstream request, and the live DEV-6 mid-turn breach
+with no outbound HTTP). Multiturn continuation and the safety-escalation
+rewrite are proven e2e at P2-06
+(`event: tool_call\ndata: {"id":"call_suggest_danger",...,"danger":"high","danger_notes":"[Server Warning] Recursive delete of critical directory"}`);
+hostile-stream behavior (malformed frames, EOF-before-done,
+`InvalidToolInput`, iteration cap, client abort, mid-protocol 429) at P2-07.
 
 ### What is not proven
 
@@ -137,8 +185,9 @@ wiring is P2-03.
 | Decode-error wording | Goatuin renders `Failed to decode request parameters: <P0-02 Reason>` instead of the reference's `expected/got/path` triple. | Implemented, P1-05 (documented divergence). |
 | Session-ID strictness | A non-string `session_id` is a 400 decode error (`session_id must be a string`). The reference also rejects it (`decode.optional(decode.string)` errors on a non-null non-string), so this is faithful; only the `DecodeError` wording differs. UUID-shape validation itself matches. | Implemented, P1-05 (faithful; wording differs). |
 | SSE encoder placement | The encoder lives at `internal/httpapi/sse`, not `internal/protocol`. | Implemented; no wire change (D27). |
-| `/metrics` auth | Admin session required always, including when `auth_token` is unset. | Planned, P2-05 (OQ-2). |
-| Responses request defaults | `store: false` is explicit; `parallel_tool_calls: true` when tools are present; `previous_response_id` is never sent. | Planned, P2 (D3). |
+| `/metrics` auth | Admin session required always, including when `auth_token` is unset (302 to `/admin/login`). | Implemented, P2-05 (OQ-2, ADR 0012; deny by default until P3 admin sessions). |
+| Responses request defaults | `store: false` explicit (reserved); `parallel_tool_calls: true` when tools are present; `previous_response_id` never sent. | Implemented, P2-01 (D3, ADR 0011). |
+| Responses `response.incomplete` | Truncated success: arrived deltas are kept and the event's usage reported when present; a bare incomplete maps to completed-with-empty (loop EmptyResponse retry applies) plus a warning log. | Implemented, P2-02; hand-made decision, not ported behavior. |
 
 ### Low-risk implementation differences
 

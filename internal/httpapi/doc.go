@@ -1,5 +1,3 @@
-// Package httpapi serves the /api/cli/* routes and health endpoints.
-//
-// The metrics endpoint is a reserved route constant (P2-05); it is not mounted
-// until the metrics registry lands, so the package does not yet serve metrics.
+// Package httpapi serves the /api/cli/* routes, health endpoints, and the
+// admin-gated /metrics exposition.
 package httpapi

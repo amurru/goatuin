@@ -131,7 +131,7 @@ func TestUnknownAndWrongMethodRoutesReturn404(t *testing.T) {
 		{http.MethodDelete, RouteReadyz},
 		{http.MethodGet, "/does-not-exist"},
 		{http.MethodGet, "/api/cli/chat/extra"},
-		{http.MethodGet, RouteMetrics},
+		{http.MethodPost, RouteMetrics},
 	}
 
 	source := NewStaticSource(mustSnapshot(t, serverTestConfig))
@@ -230,15 +230,21 @@ func TestNilHandlersAnswer503(t *testing.T) {
 	}
 }
 
-func TestRouteMetricsIsReserved(t *testing.T) {
+// TestRouteMetricsRequiresAdminSession pins blueprint 3.9: /metrics is mounted
+// but unauthenticated scrapes are redirected to admin login (302), never 401
+// and never an open 200. P3 replaces the deny-by-default checker.
+func TestRouteMetricsRequiresAdminSession(t *testing.T) {
 	if RouteMetrics != "/metrics" {
 		t.Fatalf("RouteMetrics = %q, want /metrics", RouteMetrics)
 	}
 	source := NewStaticSource(mustSnapshot(t, serverTestConfig))
 	server := newTestServer(t, source, nil, nil)
 	recorder := perform(server, http.MethodGet, RouteMetrics, "", nil)
-	if recorder.Code != http.StatusNotFound {
-		t.Fatalf("GET /metrics status = %d, want 404 until P2-05", recorder.Code)
+	if recorder.Code != http.StatusFound {
+		t.Fatalf("GET /metrics status = %d, want %d", recorder.Code, http.StatusFound)
+	}
+	if location := recorder.Header().Get("Location"); location != "/admin/login" {
+		t.Fatalf("Location = %q, want /admin/login", location)
 	}
 }
 

@@ -40,6 +40,9 @@ type Controller struct {
 
 var _ ChatHandler = (*Controller)(nil)
 
+// The per-turn metrics observer must satisfy the driver's observer port.
+var _ instance.Observer = (*observability.TurnMetrics)(nil)
+
 // NewController builds the chat controller. runner is the P1-06 turn engine; a
 // nil runner produces the internal wiring-guard 503 response instead of a
 // stream. logger may be nil (no logging/redaction).
@@ -66,9 +69,23 @@ func (controller *Controller) ServeChat(writer http.ResponseWriter, request *htt
 		logger = controller.logger
 	}
 
+	// registry is the optional process metrics registry. Pre-stream failures
+	// count under the same route as a completed turn, with the
+	// pre_stream_error outcome (P2-05). The route label is the bounded RouteChat
+	// constant, not the raw request path, so a future wildcard mount (or a
+	// direct handler call) cannot create unbounded {route=...} cardinality.
+	registry := scope.Instance.Metrics()
+	route := RouteChat
+	fail := func(err error) {
+		controller.preStreamError(writer, logger, err)
+		if registry != nil {
+			registry.ObserveRequest(route, "pre_stream_error")
+		}
+	}
+
 	object, ok := scope.Params.(map[string]any)
 	if !ok {
-		controller.preStreamError(writer, logger, NewDecodeError("expected a JSON object"))
+		fail(NewDecodeError("expected a JSON object"))
 		return
 	}
 
@@ -77,13 +94,13 @@ func (controller *Controller) ServeChat(writer http.ResponseWriter, request *htt
 	if raw, present := object["messages"]; present {
 		decoded, err := protocol.DecodeMessagesValue(raw)
 		if err != nil {
-			controller.preStreamError(writer, logger, NewDecodeError(decodeReason(err)))
+			fail(NewDecodeError(decodeReason(err)))
 			return
 		}
 		messages = decoded
 	}
 	if len(messages) == 0 {
-		controller.preStreamError(writer, logger, NewMissingMessages())
+		fail(NewMissingMessages())
 		return
 	}
 
@@ -91,11 +108,11 @@ func (controller *Controller) ServeChat(writer http.ResponseWriter, request *htt
 	if value, present := object["session_id"]; present && value != nil {
 		text, isString := value.(string)
 		if !isString {
-			controller.preStreamError(writer, logger, NewDecodeError("session_id must be a string"))
+			fail(NewDecodeError("session_id must be a string"))
 			return
 		}
 		if text != "" && !uuid.Valid(text) {
-			controller.preStreamError(writer, logger, NewInvalidSessionID())
+			fail(NewInvalidSessionID())
 			return
 		}
 		sessionID = text
@@ -108,7 +125,7 @@ func (controller *Controller) ServeChat(writer http.ResponseWriter, request *htt
 	if value, present := object["invocation_id"]; present && value != nil {
 		text, isString := value.(string)
 		if !isString {
-			controller.preStreamError(writer, logger, NewDecodeError("invocation_id must be a string"))
+			fail(NewDecodeError("invocation_id must be a string"))
 			return
 		}
 		invocationID = text
@@ -121,7 +138,7 @@ func (controller *Controller) ServeChat(writer http.ResponseWriter, request *htt
 
 	// Step 2: the 180k-token conversation gate.
 	if _, tooLarge := protocol.EstimateTokens(messages).(protocol.ConversationTooLarge); tooLarge {
-		controller.preStreamError(writer, logger, NewConversationTooLarge())
+		fail(NewConversationTooLarge())
 		return
 	}
 
@@ -139,7 +156,7 @@ func (controller *Controller) ServeChat(writer http.ResponseWriter, request *htt
 	// Step 5: the open limiter admits everyone; a typed LimitCheckError maps
 	// exactly as the reference's limit_error does.
 	if _, err := scope.Instance.CheckLimit(standaloneUserID); err != nil {
-		controller.preStreamError(writer, logger, mapLimitError(err))
+		fail(mapLimitError(err))
 		return
 	}
 
@@ -149,12 +166,12 @@ func (controller *Controller) ServeChat(writer http.ResponseWriter, request *htt
 	resolvedAlias := config.ResolvedAlias(gated, catalog)
 	providerID := config.ResolvedProviderID(gated, catalog)
 	if providerID == nil {
-		controller.preStreamError(writer, logger, NewUnknownModel(resolvedAlias))
+		fail(NewUnknownModel(resolvedAlias))
 		return
 	}
 	backend, ok := scope.Instance.Backend(*providerID, sessionID)
 	if !ok {
-		controller.preStreamError(writer, logger, NewUnknownModel(*providerID))
+		fail(NewUnknownModel(*providerID))
 		return
 	}
 
@@ -255,6 +272,12 @@ func (controller *Controller) ServeChat(writer http.ResponseWriter, request *htt
 	if requestLogger != nil {
 		observer = instance.ObserverFromLogger(requestLogger)
 	}
+	// The per-turn metrics observer carries the labels the bare Observer port
+	// cannot (route, model, provider). It shares the driver callback with the
+	// logger so a turn still has exactly one observer.
+	if registry != nil {
+		observer = observability.Combine(observer, registry.NewTurn(route, *providerID, backend.Name()))
+	}
 
 	in := driver.Context{
 		SessionID:      sessionID,
@@ -283,22 +306,42 @@ func (controller *Controller) ServeChat(writer http.ResponseWriter, request *htt
 		Recorder: recorder,
 		Observer: observer,
 	}
-	if requestLogger != nil {
+	if requestLogger != nil || registry != nil {
 		in.AttemptLog = func(attempt driver.AttemptEvent) {
-			// No bodies: Status is the short class/detail the driver computed.
-			requestLogger.Info("[cli_chat] llm_attempt",
-				"iteration", attempt.Iteration,
-				"attempt", attempt.Attempt,
-				"status", observability.SanitizeIdentifier(attempt.Status),
-				"retriable", attempt.Retriable,
-			)
+			if requestLogger != nil {
+				// No bodies: Status is the short class/detail the driver computed.
+				requestLogger.Info("[cli_chat] llm_attempt",
+					"iteration", attempt.Iteration,
+					"attempt", attempt.Attempt,
+					"status", observability.SanitizeIdentifier(attempt.Status),
+					"retriable", attempt.Retriable,
+				)
+			}
+			// Attempt 1 is the initial call; every later pre-stream attempt is
+			// one retry (P2-05 upstream_retries_total).
+			if registry != nil && attempt.Attempt > 1 {
+				registry.ObserveUpstreamRetry(*providerID)
+			}
 		}
 	}
 
 	payloadLimit := scope.Config.Inspector.MaxPayloadBytes
 	sink := newSSESink(writer, sessionID, recorder, redact, controller.now, payloadLimit)
+	var eventSink driver.EventSink = sink
+	if registry != nil {
+		eventSink = newMetricsSink(sink, registry)
+	}
 
-	outcome := controller.runner.Run(request.Context(), in, sink)
+	// active_turns brackets exactly the driver's lifetime.
+	if registry != nil {
+		registry.ActiveTurnStarted()
+		defer registry.ActiveTurnFinished()
+	}
+
+	outcome := controller.runner.Run(request.Context(), in, eventSink)
+	if registry != nil {
+		registry.ObserveRequest(route, observability.RequestOutcome(outcome.Outcome))
+	}
 
 	// Step 12: exactly one terminal Outcome. The observer's TurnCompleted is
 	// P1-06's responsibility; this controller does not duplicate it. ErrorDetail
@@ -336,7 +379,7 @@ func modelTiming(cfg *appconfig.Config, providerID string) (int, *int, *float64,
 	}
 	for index := range cfg.Models {
 		model := &cfg.Models[index]
-		if model.Protocol != appconfig.ProtocolChatCompletions || model.ModelID != providerID {
+		if model.ModelID != providerID {
 			continue
 		}
 		retries := model.Retries

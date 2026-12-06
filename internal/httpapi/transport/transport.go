@@ -6,59 +6,29 @@
 // exceptions (provider, engine/driver). The pure internal/webtools package
 // keeps only the Transport interface and its request/response types, matching
 // the reference split where the FFI transport lives outside the pure module.
+//
+// The adapter itself lives in internal/provider/transport so internal/instance
+// can construct the production default without importing the HTTP surface above
+// it; this facade keeps the ADR 0008 public location and the existing callers.
 package transport
 
 import (
-	"context"
-	"io"
 	"net/http"
-	"strings"
 
+	guarded "github.com/amurru/goatuin/internal/provider/transport"
 	"github.com/amurru/goatuin/internal/webtools"
 )
 
-// New returns the production webtools.Transport: a plain net/http client that
-// preserves upstream status codes (4xx/5xx are responses, not errors) and
-// applies the caller's context plus the request's own timeout.
+// New returns the production webtools.Transport backed by the P1-12 guarded
+// client: a dial-time egress guard, no redirect following, and no environment
+// proxies. Each request keeps its own timeout (10s Brave / 35s Firecrawl).
 func New() webtools.Transport {
-	return func(ctx context.Context, request webtools.HTTPRequest) (webtools.Response, error) {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		if request.Timeout > 0 {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, request.Timeout)
-			defer cancel()
-		}
+	return NewWithClient(nil)
+}
 
-		method := http.MethodGet
-		if request.Method == webtools.Post {
-			method = http.MethodPost
-		}
-
-		var body io.Reader
-		if request.Body != "" {
-			body = strings.NewReader(request.Body)
-		}
-
-		outbound, err := http.NewRequestWithContext(ctx, method, request.URL, body)
-		if err != nil {
-			return webtools.Response{}, err
-		}
-		for _, header := range request.Headers {
-			outbound.Header.Add(header.Name, header.Value)
-		}
-
-		response, err := http.DefaultClient.Do(outbound)
-		if err != nil {
-			return webtools.Response{}, err
-		}
-		defer response.Body.Close()
-
-		payload, err := io.ReadAll(response.Body)
-		if err != nil {
-			return webtools.Response{}, err
-		}
-		return webtools.Response{Status: response.StatusCode, Body: string(payload)}, nil
-	}
+// NewWithClient returns a webtools.Transport backed by client. A nil client
+// selects the guarded default; a non-nil client is cloned with redirect
+// following disabled so a 3xx cannot retarget a fixed web-tool API host.
+func NewWithClient(client *http.Client) webtools.Transport {
+	return guarded.NewWebToolsTransport(client)
 }

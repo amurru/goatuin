@@ -34,6 +34,11 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
+// version is the build identity reported as goatuin_build_info{version}.
+// Release builds set it with -ldflags "-X main.version=<tag>" (release flags
+// belong to P4-03); development builds report "devel".
+var version = "devel"
+
 // run parses arguments and returns the process exit code. It is split out from
 // main so the CLI contract can be tested without spawning a process.
 func run(args []string, stdout, stderr io.Writer) int {
@@ -108,9 +113,17 @@ func serve(path string, stderr io.Writer) error {
 		return err
 	}
 
+	// The metrics registry is process-wide and feeds both the /metrics
+	// exposition and the per-turn observer. MetricsAuth is deliberately nil:
+	// the P2 wiring denies every scrape with a 302 to admin login until P3
+	// supplies an admin session checker (blueprint 3.9).
+	metrics := observability.NewMetrics(observability.MetricsOptions{Version: version})
+
 	build := instance.FromConfig(cfg,
 		instance.WithObserver(instance.ObserverFromLogger(logger)),
+		instance.WithMetrics(metrics),
 		instance.WithWebTransport(webtransport.New()),
+		instance.WithProviderLogger(logger.Slog()),
 	)
 
 	// A nil client selects the P1-12 guarded transport (dial-time egress guard,
@@ -122,6 +135,7 @@ func serve(path string, stderr io.Writer) error {
 		Logger:         logger,
 		Chat:           httpapi.NewController(runner, logger),
 		Models:         httpapi.NewModels(),
+		Metrics:        metrics,
 	})
 	if err != nil {
 		return err

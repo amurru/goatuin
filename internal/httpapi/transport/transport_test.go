@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -148,5 +149,70 @@ func TestHTTPTransportAcceptsNilContext(t *testing.T) {
 	}
 	if response.Status != http.StatusOK || response.Body != "ok" {
 		t.Fatalf("response = %#v, want 200 ok", response)
+	}
+}
+
+type countingRoundTripper struct {
+	base  http.RoundTripper
+	calls int32
+}
+
+func (r *countingRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
+	atomic.AddInt32(&r.calls, 1)
+	return r.base.RoundTrip(request)
+}
+
+// NewWithClient uses the supplied client (P2-03 injectability), while New
+// keeps the guarded default.
+func TestHTTPTransportUsesInjectedClient(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		_, _ = writer.Write([]byte("ok"))
+	}))
+	defer server.Close()
+
+	roundTripper := &countingRoundTripper{base: http.DefaultTransport}
+	response, err := NewWithClient(&http.Client{Transport: roundTripper})(context.Background(), webtools.HTTPRequest{
+		Method:  webtools.Get,
+		URL:     server.URL,
+		Timeout: time.Second,
+	})
+	if err != nil {
+		t.Fatalf("transport error = %v", err)
+	}
+	if got := atomic.LoadInt32(&roundTripper.calls); got != 1 {
+		t.Fatalf("injected client calls = %d, want 1", got)
+	}
+	if response.Status != http.StatusOK || response.Body != "ok" {
+		t.Fatalf("response = %#v, want 200 ok", response)
+	}
+}
+
+// A 3xx from a web-tool API host is returned, never followed.
+func TestHTTPTransportDoesNotFollowRedirects(t *testing.T) {
+	var targetHits int32
+	target := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&targetHits, 1)
+		_, _ = writer.Write([]byte("target"))
+	}))
+	defer target.Close()
+
+	origin := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		http.Redirect(writer, request, target.URL, http.StatusMovedPermanently)
+	}))
+	defer origin.Close()
+
+	response, err := New()(context.Background(), webtools.HTTPRequest{
+		Method:  webtools.Get,
+		URL:     origin.URL,
+		Timeout: time.Second,
+	})
+	if err != nil {
+		t.Fatalf("transport error = %v", err)
+	}
+	if response.Status != http.StatusMovedPermanently {
+		t.Fatalf("status = %d, want 301", response.Status)
+	}
+	if got := atomic.LoadInt32(&targetHits); got != 0 {
+		t.Fatalf("redirect target hits = %d, want 0", got)
 	}
 }
