@@ -1,0 +1,102 @@
+# goatuin configuration (schema version 1).
+#
+# TOML is the only source of truth for server, model, and auth config. Unknown
+# keys are ignored so a newer file can be read by an older binary; the
+# schema_version key is the forward-compatibility gate.
+
+schema_version = 1
+port = 8080
+
+# Required. The base URL of the OpenAI-compatible upstream. A model may override
+# it with its own endpoint. Endpoints resolving to link-local or cloud-metadata
+# addresses are rejected (DEV-2); loopback and RFC1918 are allowed.
+endpoint = "http://127.0.0.1:11434/v1"
+
+# Optional. Must match a [[models]] alias; defaults to the first entry.
+default_model = "canned"
+
+# Optional CLI bearer token. Inline strings are for local use; prefer env/cmd.
+# auth_token = { env = "GOATUIN_AUTH_TOKEN" }
+
+# Optional global upstream API key. Inline strings are supported, but env/cmd
+# references keep secrets out of the file.
+# api_key = { env = "OPENAI_API_KEY" }
+# api_key = { cmd = { run = "pass", args = ["show", "openai/api-key"] } }
+
+# Optional. Replaces the adapter default headers. {{api_key}} is expanded in
+# any value. Values are sorted by name before being sent.
+# [request.headers]
+# Authorization = "Bearer {{api_key}}"
+# X-Custom = "value"
+
+# Optional extra chat-completions body fields. Arbitrary TOML values are mapped
+# to JSON. stream/model/messages/tools are reserved by the adapter.
+[request.body]
+stream_options = { include_usage = true }
+
+# Optional. At least one key is required when the table is present. Each key
+# accepts the same string/env/cmd secret forms as api_key.
+# [web_tools]
+# brave_api_key = { env = "BRAVE_API_KEY" }
+# firecrawl_api_key = { env = "FIRECRAWL_API_KEY" }
+
+# Optional concise-prompt switch (D18). "default" (or absent) is byte-identical
+# parity; "concise" lets a client that asks for the concise variant receive it.
+# prompt_fn = "default"
+
+# Optional host-specific prompt inputs (P1-02). dev_mode adds the development
+# guidance paragraph; safety_prompt is appended verbatim; extra_guidance is a
+# free-form section appended after the built-in prompt and capability sections.
+# dev_mode = false
+# safety_prompt = ""
+# extra_guidance = "Prefer fish-compatible commands."
+
+# Optional SSE keepalive cadence in seconds.
+# keepalive_seconds = 15
+
+# Optional embedded admin UI. enabled and prefix are restart-only.
+# [admin]
+# enabled = true
+# prefix = "/admin"
+# session_ttl_hours = 168
+
+# Optional SQLite path. Empty means no store (CLI-only mode). Restart-only.
+# db_path = "/data/goatuin.db"
+
+# Optional inspector capture policy (P3).
+# [inspector]
+# content = "full"
+# max_payload_bytes = 4096
+
+# Optional logging. format is json or text.
+# [log]
+# level = "info"
+# format = "text"
+
+# Optional CLI request-body cap in MiB (documented divergence: 400, not 413).
+# request_body_limit_mb = 16
+
+# At least one model is required. alias and model are required; name defaults
+# to alias and description defaults to empty. Per-model overrides inherit the
+# global endpoint/api_key/request body when omitted.
+[[models]]
+alias = "canned"
+name = "Canned Model"
+description = "The fake upstream"
+model = "canned"
+
+# [[models]]
+# alias = "local"
+# name = "Local Model"
+# description = "A local Ollama model"
+# model = "llama3.3"
+# endpoint = "http://127.0.0.1:11434/v1"
+# protocol = "chat_completions"
+# temperature = 0.2
+# max_tokens = 2048
+# reasoning = { effort = "low", summary = "auto" }
+# timeout_seconds = 300
+# retries = 2
+# extra_headers = { X-Trace = "goatuin" }
+# [models.body]
+# stream_options = { include_usage = true }
