@@ -1,6 +1,6 @@
 # Wire Protocol
 
-Status: **P3 live.** The server shell (`internal/httpapi`),
+Status: **P4 live (v1).** The server shell (`internal/httpapi`),
 controller (`ServeChat`), goroutine driver, keepalive policy, retry policy,
 health probes, the end-to-end suite, the `/v1/responses` upstream adapter
 (P2-01/P2-02), live web-tool transport (P2-03), fixture replay integration

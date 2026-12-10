@@ -1,0 +1,81 @@
+# docker-compose for goatuin (P4-02).
+#
+# Quickstart:
+#   cp compose.config.example.toml config.toml   # then edit endpoint/model
+#   docker compose up -d
+#   curl http://127.0.0.1:8080/healthz
+#
+# The config is mounted read-only at /etc/goatuin/config.toml; the SQLite
+# database (db_path in the config) lives in the goatuin-data named volume at
+# /data. The image runs as the numeric non-root UID 65532:
+# - a *fresh* named volume inherits the ownership of the image's /data
+#   directory (Docker copies it in), so the default path just works;
+# - an existing volume created root-owned (older image, `docker volume
+#   create`, restored backup) makes the server fail to open the DB. Fix it
+#   once with:
+#     docker run --rm -v goatuin-data:/data busybox chown -R 65532:65532 /data
+#   or run this service with `user: "0:0"` (loses the non-root guarantee).
+#
+# SIGHUP reload (live keys only; port/db_path/admin.enabled/admin.prefix are
+# refused with a logged warning):
+#   docker kill -s HUP goatuin
+#
+# Upstream engine wiring - the endpoint in config.toml decides:
+# - Ollama on the host: endpoint = "http://host.docker.internal:11434/v1"
+#   (extra_hosts maps host.docker.internal to the host gateway on Linux).
+# - Ollama in this compose network: `docker compose --profile ollama up -d`
+#   and endpoint = "http://ollama:11434/v1".
+# - The loopback endpoint in the example config (127.0.0.1:11434) means the
+#   goatuin container itself - only correct when Ollama runs in that same
+#   network namespace.
+# Loopback and RFC1918 upstreams are allowed by the endpoint policy (DEV-2);
+# link-local and cloud-metadata addresses are rejected.
+#
+# Admin user bootstrap (the image has no shell, so exec the binary directly;
+# the password prompt reads a TTY or a piped line):
+#   docker exec -it goatuin /goatuin admin adduser -db /data/goatuin.db -user admin
+#   docker exec -i goatuin /goatuin admin adduser -db /data/goatuin.db -user admin <<< 'password'
+
+services:
+  goatuin:
+    build: .
+    image: goatuin:local
+    container_name: goatuin
+    restart: unless-stopped
+    ports:
+      # Loopback only: the example config leaves /api/cli open (auth_token is
+      # optional), so publishing on all interfaces would let anyone on the LAN
+      # spend upstream tokens. Widen deliberately, or set auth_token first.
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./config.toml:/etc/goatuin/config.toml:ro
+      - goatuin-data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      # Same helper as the image's HEALTHCHECK: scratch has no shell or curl.
+      test: ["CMD", "/healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  # Optional local engine. Enable with `docker compose --profile ollama up -d`
+  # and point the config's endpoint at http://ollama:11434/v1. Pull a model
+  # with `docker compose exec ollama ollama pull llama3.2`.
+  ollama:
+    image: ollama/ollama:latest
+    container_name: goatuin-ollama
+    profiles: ["ollama"]
+    volumes:
+      - ollama-data:/root/.ollama
+    # Publish 11434 only if something outside the compose network needs it.
+    # ports:
+    #   - "11434:11434"
+
+volumes:
+  # Explicit name so the chown command above works verbatim; without it compose
+  # would prefix the project directory ("<project>_goatuin-data").
+  goatuin-data:
+    name: goatuin-data
+  ollama-data:

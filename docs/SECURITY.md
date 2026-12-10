@@ -1,6 +1,6 @@
 # Security
 
-Status: **P3 live.** This document describes the security posture of
+Status: **P4 live (v1).** This document describes the security posture of
 the live P3 server - the HTTP routes and CLI bearer auth, the TOML
 configuration loader and secret resolution, the upstream driver (both
 adapters), structured logging, the live web-tool transport, fixture replay,
@@ -23,7 +23,7 @@ The server never executes commands supplied by users or models. Client-side
 tools are client-side by protocol design: the server emits `tool_call`, the CLI
 executes, and a later request returns `tool_result`.
 
-## Security-deviation register (status at P1)
+## Security-deviation register (status at P4)
 
 The full rationale lives in the blueprint section 3.13. This is the public
 summary.
@@ -107,17 +107,6 @@ the P1-12 dial-time guard still apply to every model dial on both adapters;
 DEV-6 caps (`query` <= 2,048 bytes, `url` <= 8,192 bytes) still gate the
 executors before any key lookup or transport call.
 
-goatuin makes outbound requests only to:
-
-- Operator-configured per-model base URLs (and, later, the Responses variant of
-  the same).
-- The two fixed web-tool hosts, `api.search.brave.com` and
-  `api.firecrawl.dev`.
-
-The `web_scrape` target URL is fetched by Firecrawl's service, not by goatuin,
-so the engine never fetches a user- or model-supplied URL. The classical
-"server fetches an arbitrary user URL" SSRF does not exist in v1.
-
 Per-model base URLs are validated when the endpoint options are built
 (`internal/provider/openaiendpoint`, P0-18):
 
@@ -151,9 +140,6 @@ or a deliberately hostile config. The guard is per connection rather than a DNS
 cache; repeated dials re-resolve, which is cheap and avoids stale answers.
 
 ## Web-tool input caps (DEV-6, implemented) and canned-fixture scope
-
-`internal/webtools` applies two byte caps at the executor entry, before any
-credential lookup and before any transport call:
 
 `internal/webtools` applies two byte caps at the executor entry, before any
 credential lookup and before any transport call:
@@ -229,9 +215,12 @@ the scrubber and the limits below are live:
 - Sessions: 256-bit random token, SHA-256 hash at rest, sliding TTL from
   `admin.session_ttl_hours` (default 168 h). Cookies `goatuin_session`
   (`HttpOnly`) and `goatuin_csrf` with `Path=/`, `SameSite=Lax`, and
-  `Secure` under TLS or configured `SecureCookies`. Login rotates the
-  token; `POST /logout` deletes the row. A wrong password and an unknown
-  username both render `Invalid username or password.`. Pinned by
+  `Secure` only when goatuin itself terminates TLS (there is no operator
+  configuration key for the flag; behind a TLS-terminating proxy the cookies
+  are not marked `Secure`, so keep the proxy-to-goatuin hop on a trusted
+  network). Login rotates the token; `POST /logout` deletes the row. A wrong
+  password and an unknown username both render
+  `Invalid username or password.`. Pinned by
   `internal/admin/sessions.go`, `internal/admin/sessions_test.go`, and
   `internal/admin/app_test.go`.
 - CSRF: double-submit `goatuin_csrf` cookie plus hidden form field on every
@@ -339,7 +328,7 @@ policy; see blueprint OQ-2 and the amended D5.
 | `/metrics` | **Implemented (admin-session-gated; P3 sessions supply the allow-checker)** | P2-05 |
 | SQLite store, schema, retention | **Implemented** | P3-01, P3-02 |
 | Admin auth, dashboard, inspector, config editor, playground, usage charts | **Implemented** | P3-03 to P3-10 |
-| Packaging, compose, images, release binaries | Not implemented | P4-01 to P4-03 |
+| Packaging, compose, images, release binaries | **Implemented** (P4-01 to P4-03) | P4-01 to P4-03 |
 
 The P3 server is live: the binary boots from `-config`, loads and validates the
 TOML file, serves the CLI routes with the configured bearer token, drives turns

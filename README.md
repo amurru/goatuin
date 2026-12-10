@@ -7,19 +7,19 @@
 <p align="center">
   A Go port of the Atuin AI server: a single static binary that speaks the
   <code>atuin-ai</code> client protocol, with an embedded web management
-  interface on the roadmap.
+  interface.
 </p>
 
-**Status: P3 live.** The protocol core, the live server and engine
-completion, persistence, the admin UI, and usage charts are implemented,
-reviewed, and tested end to end — including
-against the real `atuin` CLI (`atuin ai inline --api-endpoint
-http://localhost:8080` streams turns from a local Ollama model through
-goatuin). Multiturn continuation, safety escalation, hostile-stream
-robustness, fixture replay, the Responses adapter, live web tools,
-SQLite storage, admin authentication with dashboard/inspector/config
-editor/playground, and `/metrics` (admin-session-gated) are shipped.
-Packaging is the later phase (see [Roadmap](#roadmap)).
+**Status: P4 live - v1 complete.** The protocol core, the live server and
+engine completion, persistence, the admin UI, and packaging are implemented,
+reviewed, and tested end to end - including against the real `atuin` CLI
+(`atuin ai inline --api-endpoint http://localhost:8080` streams turns from a
+local Ollama model through goatuin). Multiturn continuation, safety
+escalation, hostile-stream robustness, fixture replay, the Responses adapter,
+live web tools, SQLite storage, admin authentication with
+dashboard/inspector/config editor/playground, `/metrics`
+(admin-session-gated), and the container/release pipeline (Dockerfile,
+compose, multi-arch GHCR images, linux binaries) are shipped.
 
 ## Credit
 
@@ -27,19 +27,27 @@ goatuin is a clean-room behavioral port of the [Atuin](https://atuin.sh) AI
 server. The system prompt text, tool definitions and schemas, wire protocol,
 routing, and configuration shape are derived from the original work:
 
-- [`atuinsh/atuin-ai-core@v0.4.0`](https://github.com/atuinsh/atuin-ai-core) —
+- [`atuinsh/atuin-ai-core@v0.4.0`](https://github.com/atuinsh/atuin-ai-core) -
   the Gleam engine: prompt, tools, capabilities, engine FSMs, provider
   encoding, and the recorded OpenRouter fixtures (copied verbatim as the
   decoder oracle).
-- [`atuinsh/atuin-ai`](https://github.com/atuinsh/atuin-ai) — the Elixir
+- [`atuinsh/atuin-ai`](https://github.com/atuinsh/atuin-ai) - the Elixir
   server (routes, TOML shape, boot validation) and the Rust client wire
   consumption.
 
 Upstream copyright and license terms are retained; see [`NOTICE`](NOTICE).
 goatuin itself is Apache-2.0 ([`LICENSE`](LICENSE)). Where the reference is
-unsafe, goatuin hardens by default and documents the divergence — see
+unsafe, goatuin hardens by default and documents the divergence - see
 [Go additions](#go-additions-over-the-reference) and
 [`docs/adr/0002-safe-by-default-over-parity.md`](docs/adr/0002-safe-by-default-over-parity.md).
+
+**Parity scope.** goatuin is proven equivalent to the *transcribed upstream sources*
+- the ported Gleam behavior plus the recorded fixtures replayed in
+tests - **not differentially tested against the running original**. The
+`/v1/responses` adapter is *documented-shape conformance* (the reference has
+no such adapter and no captures exist), and the web tools have
+*canned-fixture coverage* (live Brave/Firecrawl drift is out of scope). The
+labels are defined in [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).
 
 ## Quickstart
 
@@ -86,35 +94,50 @@ For a hosted upstream, set `endpoint` and `api_key` (inline, `{ env = ... }`,
 or `{ cmd = ... }`) in the server config instead. Full key reference:
 [`docs/CONFIG.md`](docs/CONFIG.md).
 
-## What works today (shipped: P0 + P1 + P2 + P3)
+Or run it in a container - the compose example config is a minimal valid file
+(edit its `endpoint` for your engine; see [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)
+for volumes, admin bootstrap, and the GHCR image):
 
-- **Wire parity** — chat turns, tool calls/results, streaming SSE, session
+```sh
+cp compose.config.example.toml config.toml
+docker compose up -d
+curl -s http://127.0.0.1:8080/healthz
+```
+
+## What works today (shipped: P0 + P1 + P2 + P3 + P4)
+
+- **Wire parity** - chat turns, tool calls/results, streaming SSE, session
   IDs, capabilities, model catalog, and the complete pre-stream error table,
   byte-checked against goldens and recorded fixtures; 11 fixture files
   across 7 scenarios replay without structural failure (P2-04).
-- **Live server** — `goatuin -config <toml>` boots and serves: TOML config
+- **Live server** - `goatuin -config <toml>` boots and serves: TOML config
   with per-model overrides, inline/env/cmd secrets, CLI bearer auth, health
   probes (`/healthz`, `/readyz`), and graceful shutdown.
-- **Turn engine** — goroutine driver over the ported loop FSM: parallel
+- **Turn engine** - goroutine driver over the ported loop FSM: parallel
   server tools, per-model timeouts/retries, 60s inactivity watchdog, TTFT and
   usage observations, disconnect drain; multiturn continuation and
   hostile-stream robustness covered e2e (P2-06/P2-07).
-- **Upstream adapters** — chat-completions plus `/v1/responses` (per-model
+- **Upstream adapters** - chat-completions plus `/v1/responses` (per-model
   `protocol` field, same `/api/cli/chat` route; `store: false` explicit,
   `previous_response_id` never sent; documented-shape conformance, R3).
-- **Live web tools** — `web_search`/`web_scrape` registered per configured
+- **Live web tools** - `web_search`/`web_scrape` registered per configured
   key and executed over the live HTTP transport (P2-03); DEV-6 caps enforced
   before any outbound call.
-- **Observability** — `/metrics` Prometheus exposition (admin-session-gated:
+- **Observability** - `/metrics` Prometheus exposition (admin-session-gated:
   unauthenticated scrapes get 302 to `/admin/login`; P3 admin sessions supply
   the allow-checker; ADR 0012), plus `-dump-prompt` and structured slog with a shared secret
   scrubber on every record.
-- **Mechanical guardrails** — `net/http` allowlist and exec-confinement
+- **Mechanical guardrails** - `net/http` allowlist and exec-confinement
   checks run under plain `go test` and `make lint`.
+- **Packaging and release** - multi-stage static Dockerfile (scratch,
+  non-root, no shell, healthcheck helper), docker-compose with an optional
+  Ollama profile, CI (vet/test/race/lint/changelog/build), and tag releases:
+  linux amd64/arm64 binaries with sha256 checksums, a multi-arch GHCR image,
+  and release notes generated from the CHANGELOG (D23, P4).
 
 ## Go additions over the reference
 
-These are deliberate, documented, and tested — not parity gaps:
+These are deliberate, documented, and tested - not parity gaps:
 
 | Addition | State |
 |---|---|
@@ -135,26 +158,55 @@ These are deliberate, documented, and tested — not parity gaps:
 | Admin UI (dashboard, inspector, config editor, playground) | ✅ shipped (P3-03..P3-10, ADRs 0013..0016) |
 | SQLite store + retention | ✅ shipped (P3-01/P3-02, ADR 0016) |
 | `/metrics` (admin-session-only) | ✅ shipped, fully unlocked by P3 admin sessions (P2-05 deny by default, ADR 0012) |
-| Docker Compose + multi-arch releases | 🔲 P4 |
+| Docker Compose + multi-arch releases | ✅ shipped (P4, D23) |
+
+Keepalives exist because a turn's only timeouts are the engine's 60s
+inactivity watchdog and proxy idle timeouts - the client protocol has no
+client-side deadline, so a long tool round would otherwise trip an idle proxy.
 
 Known divergences from the reference (16 MiB/400 body cap, models key order,
 no 405s, decode-error wording) are labeled in
-[`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) and pinned by tests — never
+[`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) and pinned by tests - never
 silent.
+
+## Security notes
+
+Short version; the full trust model, audit scope, and deviation register are
+in [`docs/SECURITY.md`](docs/SECURITY.md).
+
+- **Auth.** `/api/cli/*` takes an optional CLI bearer token (`auth_token`;
+  empty leaves the surface open). The admin UI has its own accounts -
+  Argon2id passwords, HttpOnly session cookie, CSRF tokens, per-IP and
+  per-(IP, username) login limits, 4 KiB login body cap. `/metrics` is
+  admin-session-gated by default: there is no open-by-default residual and no
+  configuration caveat.
+- **Secrets.** `api_key`, `auth_token`, and the web-tool keys may be inline,
+  `{ env = ... }`, or `{ cmd = ... }`; one shared scrubber redacts them from
+  logs, the inspector, the dashboard, and config-editor warnings.
+- **SSRF.** Endpoints are validated at config time and re-checked at dial
+  time; link-local and cloud-metadata addresses are rejected while loopback
+  and RFC1918 stay allowed (D14, DEV-2). Upstream error bodies are redacted
+  before they reach the client.
+- **Admin trust.** An admin session can edit the config and spend upstream
+  tokens on any catalog model through the playground.
+- **Memory and drain.** A turn accumulates its full response text in memory -
+  parity forbids capping it - so set a per-model `max_tokens` for long-running
+  deployments. A disconnected turn drains for up to 300 seconds.
 
 ## Documentation
 
-- [`docs/PROTOCOL.md`](docs/PROTOCOL.md) — wire contract: routes, shapes, SSE
+- [`docs/PROTOCOL.md`](docs/PROTOCOL.md) - wire contract: routes, shapes, SSE
   frames, error codes, keepalives, retry policy.
-- [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) — parity labels, known
+- [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) - parity labels, known
   divergences, tolerance policy.
-- [`docs/SECURITY.md`](docs/SECURITY.md) — trust model, deviation register,
+- [`docs/SECURITY.md`](docs/SECURITY.md) - trust model, deviation register,
   scanner bypass classes, SSRF policy, secret handling, execution-safety
   policy with the container recipe.
-- [`docs/CONFIG.md`](docs/CONFIG.md) — every configuration key.
-- [`docs/ADMIN.md`](docs/ADMIN.md) / [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)
-  — admin operator guide (P3 live) / deployment and packaging
-  (P4 stub, marked as such).
+- [`docs/CONFIG.md`](docs/CONFIG.md) - every configuration key.
+- [`docs/ADMIN.md`](docs/ADMIN.md) - admin operator guide: bootstrap,
+  sessions/CSRF, dashboard, inspector, config editor, playground, usage.
+- [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) - Docker/compose quickstart,
+  GHCR image, release binaries and procedure, upgrade/migration, health.
 
 Architecture decision records:
 
@@ -183,7 +235,13 @@ Planning and review:
   [`reviews/P0-qa-report.md`](reviews/P0-qa-report.md),
   [`reviews/P1-code-review.md`](reviews/P1-code-review.md),
   [`reviews/P1-fix-review.md`](reviews/P1-fix-review.md),
-  [`reviews/P1-qa-report.md`](reviews/P1-qa-report.md)
+  [`reviews/P1-qa-report.md`](reviews/P1-qa-report.md),
+  [`reviews/P2-code-review.md`](reviews/P2-code-review.md),
+  [`reviews/P2-fix-review.md`](reviews/P2-fix-review.md),
+  [`reviews/P2-qa-report.md`](reviews/P2-qa-report.md),
+  [`reviews/P3-code-review.md`](reviews/P3-code-review.md),
+  [`reviews/P3-fix-review.md`](reviews/P3-fix-review.md),
+  [`reviews/P3-qa-report.md`](reviews/P3-qa-report.md)
 
 ## Development
 

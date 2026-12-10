@@ -1,14 +1,13 @@
 # Compatibility and parity provability
 
-Status: **P3 live.** This page states what goatuin claims, how
+Status: **P4 live (v1).** This page states what goatuin claims, how
 each claim is proven, and where it deliberately differs. It covers the live
 server (P1-03..P1-11: routes, controller, driver, keepalives, retries,
 health probes, e2e suite) plus P2 engine completion (P2-01..P2-07:
 Responses adapter, live web tools, fixture replay, multiturn and robustness
 e2e, `/metrics`) plus P3 admin and persistence (P3-01..P3-10: SQLite store,
-admin auth, dashboard, inspector, config editor, playground, usage).
-Packaging is the remaining later phase and is
-labeled as such.
+admin auth, dashboard, inspector, config editor, playground, usage) and P4
+packaging (Dockerfile, compose, CI, release pipeline - see DEPLOYMENT.md).
 
 ## Pinned reference and supported wire protocol
 

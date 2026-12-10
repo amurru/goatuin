@@ -1,0 +1,29 @@
+# Example goatuin configuration for docker-compose (P4-02).
+#
+#   cp compose.config.example.toml config.toml
+#
+# Endpoint: Ollama's default loopback address. Inside the goatuin container
+# 127.0.0.1 is the container itself, so pick the real location:
+#   Ollama on the host:            endpoint = "http://host.docker.internal:11434/v1"
+#   Ollama in the compose network: endpoint = "http://ollama:11434/v1"
+# (loopback and RFC1918 upstreams are allowed; link-local and cloud-metadata
+# addresses are rejected - DEV-2).
+#
+# Every key is documented in docs/CONFIG.md; this file is a minimal valid
+# config: one endpoint, one model, and a database in the data volume.
+
+schema_version = 1
+port = 8080
+
+endpoint = "http://127.0.0.1:11434/v1"
+default_model = "llama3.2"
+
+# The SQLite database lives in the goatuin-data volume mounted at /data, so it
+# survives `docker compose down` (but not `docker compose down -v`).
+db_path = "/data/goatuin.db"
+
+[[models]]
+alias = "llama3.2"
+name = "Llama 3.2 (Ollama)"
+description = "A local Ollama model"
+model = "llama3.2"

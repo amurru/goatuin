@@ -1,10 +1,9 @@
 # Administration
 
-Status: **P3 live.** The SQLite store, admin authentication, dashboard,
+Status: **P4 live (v1).** The SQLite store, admin authentication, dashboard,
 request/turn inspector, config editor, SIGHUP reload, chat playground, and
 usage charts are implemented and tested. This page is the operator guide for
-that surface. P4 owns deployment and packaging; see `docs/DEPLOYMENT.md`
-for images, compose, and releases.
+that surface. `docs/DEPLOYMENT.md` covers images, compose, and releases.
 
 ## Bootstrap: create the first admin user
 
@@ -194,6 +193,12 @@ Pinned by `internal/store/migrations/0003_request_log_route.sql`,
 `GET /config` shows the masked TOML document plus the D15 header warnings;
 `POST /config` validates and atomically saves it, then runs the same
 reload path as SIGHUP (P3-08) and reports the result.
+
+The save writes next to the config file and renames over it, so the config
+file (and its directory) must be writable by the server process. In the
+container quickstart the config is mounted read-only - the editor cannot
+save there; edit the file on the host and send SIGHUP instead
+([`DEPLOYMENT.md`](DEPLOYMENT.md)).
 
 Masking (D15; pinned by `internal/config/mask.go`,
 `internal/config/mask_test.go`, `internal/admin/configeditor_test.go`):

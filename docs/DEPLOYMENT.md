@@ -1,73 +1,183 @@
 # Deployment
 
-Status: **not implemented (P4).** There is no container image, no compose file,
-no GHCR image, and no release binary yet. There is also no live server: the P0
-binary is a CLI scaffold plus `-dump-prompt`. This page records the planned
-packaging and upgrade path; it does not describe artifacts that exist.
+Status: **live (P4).** The Dockerfile, compose file, CI, and release pipeline
+are implemented and tested. The image is a static scratch build of the
+`goatuin` server; there is no client artifact (the Atuin CLI is the client).
 
-## What exists today
+## Container image
 
-- `make build` produces `bin/goatuin` with `CGO_ENABLED=0`.
-- `goatuin -dump-prompt <request.json>` renders the system prompt and
-  turn-context block for a local request file.
-- `goatuin -config <path>` parses the flag and exits with a clear "not
-  implemented" message.
+- **Registry**: `ghcr.io/amurru/goatuin`, tagged with the release version
+  (`:0.1.0` style) and `:latest`. Multi-arch: `linux/amd64` and `linux/arm64`.
+- **Contents**: only `/goatuin`, `/healthcheck`, the CA certificate bundle,
+  `/data` (owned by the runtime user), and `/etc/goatuin`. No shell, no
+  package manager, no toolchain - verified by an export scan, and the image
+  is well under the 40 MB budget.
+- **User**: numeric `65532:65532` (distroless "nonroot"; scratch has no
+  `/etc/passwd`, so the id is numeric).
+- **Paths**: config at `/etc/goatuin/config.toml` (the entrypoint passes
+  `-config`); the SQLite database lives wherever `db_path` points - the
+  compose example uses `/data/goatuin.db` - and `/data` is the writable
+  volume for it. With no `db_path` the store is disabled (no persistence).
+- **Healthcheck**: the image's `HEALTHCHECK` execs `/healthcheck`, a tiny
+  static probe that GETs `/healthz` on `127.0.0.1:8080` and exits 0 only on
+  200. It assumes the default port: if you change `port`, override the
+  healthcheck (and the compose port mapping) or the container reports
+  unhealthy.
+- **Port**: 8080 (`EXPOSE`, and the example configs use it).
 
-Do not deploy the P0 binary as a server; it does not listen.
+Build locally instead of pulling:
 
-## Planned release matrix (P4, D23)
+```sh
+docker build -t goatuin .
+```
 
-- **Platforms**: linux `amd64` and `arm64` only for v1.
-- **Artifacts**: `goatuin-linux-amd64`, `goatuin-linux-arm64`, and a
-  `checksums.txt` with SHA-256 sums.
-- **Images**: multi-arch linux images on GHCR (`amd64` + `arm64`).
-- **No client artifacts.** darwin is deferred; windows is optional later.
+The release image is built for both architectures by the tag workflow (see
+below); a local `docker build` produces the host architecture only.
 
-## Planned container image (P4)
+## Docker quickstart
 
-- Multi-stage build, `CGO_ENABLED=0`, no compiler in the final stage.
-- Runs as a non-root user.
-- Target image size under 40 MB.
-- Default config path `/etc/goatuin/config.toml`, default DB path
-  `/data/goatuin.db`, both overridable.
-- Config mounted read-only; data volume for the SQLite file.
-- Healthcheck against `/healthz`.
+Write a config (every key is documented in [`CONFIG.md`](CONFIG.md)); the
+compose example [`compose.config.example.toml`](../compose.config.example.toml)
+is a minimal valid file:
 
-## Planned compose setup (P4)
+```sh
+cp compose.config.example.toml config.toml
+# edit endpoint/default_model for your engine
+```
 
-- Mounts `./config.toml` and a data volume.
-- Healthcheck wired to `/healthz`.
-- Works with a local engine through `host.docker.internal` (an example that
-  the DEV-2 endpoint policy permits: loopback and RFC1918 are allowed).
-- No TLS termination in the image; terminate TLS at a proxy or load balancer.
+Run the server with the config mounted read-only and a named volume for the
+database:
 
-## Planned upgrade path (P4)
+```sh
+docker run -d --name goatuin \
+  -p 8080:8080 \
+  --add-host host.docker.internal:host-gateway \
+  -v "$PWD/config.toml:/etc/goatuin/config.toml:ro" \
+  -v goatuin-data:/data \
+  ghcr.io/amurru/goatuin:latest
+curl -s http://127.0.0.1:8080/healthz
+```
 
-- **Config**: `schema_version` (P1) gates forward compatibility. A file
-  declaring a newer version than the binary supports fails validation with an
-  upgrade message. Unknown v1 keys are ignored.
-- **Database**: forward-only embedded migrations with a version table. There
-  are no down migrations; a failed upgrade is fixed forward.
-- **Reload**: SIGHUP applies live keys without dropping an in-flight turn.
-  Restart-only keys (`port`, `db_path`, `admin.enabled`, `admin.prefix`) keep
-  their old value until restart, with a logged warning and a dashboard
-  indicator.
-- **Release notes**: generated from the CHANGELOG's released section, not
-  written by hand.
+`--add-host` is only needed when the upstream engine (for example Ollama)
+runs on the host and the config uses `host.docker.internal`. Loopback and
+RFC1918 upstreams are allowed by the endpoint policy; link-local and
+cloud-metadata addresses are rejected (`DEV-2`, [`SECURITY.md`](SECURITY.md)).
 
-## Planned health behavior
+Create the first admin user (the image has no shell, so exec the binary
+directly; the password prompt reads a TTY or a piped line):
 
-- `/healthz` returns 200 while the process is alive.
+```sh
+docker exec -it goatuin /goatuin admin adduser -db /data/goatuin.db -user admin
+```
+
+Reload a changed config without dropping in-flight turns:
+
+```sh
+docker kill -s HUP goatuin
+```
+
+The config is mounted read-only, so the **admin config editor cannot save**
+in this setup - edit `config.toml` on the host and send SIGHUP (or mount it
+writable if you want the editor's atomic save to work).
+
+## Docker Compose quickstart
+
+[`docker-compose.yml`](../docker-compose.yml) wires the service, the data
+volume, `host.docker.internal`, and the healthcheck. The optional `ollama`
+service sits behind a profile.
+
+```sh
+cp compose.config.example.toml config.toml   # then edit endpoint/default_model
+docker compose up -d
+curl -s http://127.0.0.1:8080/healthz
+```
+
+Engine wiring, all documented in comments in both files:
+
+- Ollama on the host: `endpoint = "http://host.docker.internal:11434/v1"`.
+- Ollama in the compose network: `docker compose --profile ollama up -d` and
+  `endpoint = "http://ollama:11434/v1"`.
+- A hosted upstream: its URL plus `api_key` (inline, `{ env = ... }`, or
+  `{ cmd = ... }`).
+
+**Volume ownership.** A fresh named volume inherits the image's `/data`
+ownership (65532), so the default path works. A volume that already exists
+root-owned (created by `docker volume create`, an older image, or a restored
+backup) makes the server fail to open the database. Fix it once:
+
+```sh
+docker run --rm -v goatuin-data:/data busybox chown -R 65532:65532 /data
+```
+
+## Release binaries
+
+Every tag release attaches, for linux only (`D23`):
+
+- `goatuin-linux-amd64`, `goatuin-linux-arm64` - static server binaries
+  (`CGO_ENABLED=0`, `-trimpath`);
+- `checksums.txt` - SHA-256 for both.
+
+```sh
+sha256sum -c checksums.txt
+```
+
+darwin is deferred and windows is optional later; no client artifacts are
+shipped, because the client is the Atuin CLI.
+
+## Release procedure
+
+The full procedure is also at the top of
+[`.github/workflows/release.yml`](../.github/workflows/release.yml):
+
+1. Rename the `[Unreleased]` heading in [`CHANGELOG.md`](../CHANGELOG.md) to
+   the release version and date (`## [0.1.0] - 2026-01-15`), leaving a fresh
+   `[Unreleased]` section at the top. `make check-changelog` must pass.
+2. Commit the changelog.
+3. Tag that commit: `git tag v0.1.0`.
+4. Push the tag: `git push origin v0.1.0`.
+
+The tag workflow runs the tests, cross-compiles the two binaries, pushes the
+multi-arch image to GHCR (version tag + `latest`), and creates the GitHub
+release. The release notes are **generated from the CHANGELOG section that
+matches the tag** - never hand-written - and the workflow fails with a clear
+message when no released section exists for the tag.
+
+## Upgrade and migration
+
+- **Config**: `schema_version` is the only forward-compatibility gate. A file
+  declaring a newer version than the binary supports fails with an upgrade
+  message; unknown keys in a supported version are ignored, so an older binary
+  tolerates a newer file's additions.
+- **Database**: embedded, forward-only SQLite migrations tracked in a version
+  table, applied at startup. There are no down migrations - a failed upgrade
+  is fixed forward. Back up the database file (or the whole `/data` volume)
+  before jumping versions.
+- **Reload vs restart**: SIGHUP applies live keys without dropping an
+  in-flight turn. `port`, `db_path`, `admin.enabled`, `admin.prefix`, and
+  `[log] format` are restart-only: a changed value is refused with a logged
+  warning, the old value keeps running, and the admin dashboard shows a
+  restart-required indicator. Everything else - models, secrets, upstream,
+  web tools, log level, inspector policy, session TTL - is live.
+- **Image pinning**: `:latest` moves with each release; pin `:<version>` for
+  reproducible deployments.
+
+## Health, readiness, and operations
+
+- `/healthz` returns 200 while the process is alive (the container
+  healthcheck).
 - `/readyz` returns 200 when a config snapshot is loaded, at least one model
-  resolves, and the store ping succeeds (when a store is configured). It
-  returns 503 with a reason otherwise. The only reachable 503 on a serving
-  process is a failed DB ping; invalid config fails at boot or is refused on
-  reload.
-- A 503 on `/readyz` does not stop CLI turns; the CLI path works without a
-  store.
-
-## Not implemented
-
-Everything above except the local `make build` and `-dump-prompt`. See
-`docs/CONFIG.md`, `docs/SECURITY.md`, and `docs/PROTOCOL.md` for the planned
-behavior in those areas.
+  resolves, and - when a store is configured - the database ping succeeds. It
+  returns 503 with a reason otherwise. On a serving process the only
+  reachable 503 is a failed database ping; invalid config fails at boot or is
+  refused on reload. A 503 on `/readyz` does not stop CLI turns, which work
+  without a store.
+- `/metrics` is Prometheus exposition, **admin-session-gated**: unauthenticated
+  scrapes are redirected to the admin login. Scrape it with an admin session
+  cookie or don't expose it.
+- **No TLS in the image.** Terminate TLS at a proxy or load balancer in front
+  of it. The admin session cookies are marked `Secure` only when goatuin
+  itself terminates TLS; behind a proxy they are `HttpOnly` + `SameSite=Lax`
+  but not `Secure`, so keep the proxy-to-goatuin hop on a trusted network
+  (see [`SECURITY.md`](SECURITY.md)).
+- **Logs** go to stdout as structured slog records with the shared credential
+  scrubber; `docker logs` works as usual.

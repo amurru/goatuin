@@ -1,0 +1,153 @@
+# Release procedure (blueprint 3.12 / P4-03 / D23):
+#
+# 1. Rename the CHANGELOG.md [Unreleased] heading to the release version with
+#    its date, Keep a Changelog style: "## [0.1.0] - 2026-01-15", and leave a
+#    fresh [Unreleased] section at the top. `make check-changelog` must pass.
+# 2. Commit the changelog, then tag that commit:   git tag v0.1.0
+# 3. Push the tag:                                git push origin v0.1.0
+#
+# This workflow then builds the release binaries, publishes the multi-arch
+# image and creates the GitHub release. The release notes are extracted from
+# the CHANGELOG section matching the tag ("## [0.1.0]" for v0.1.0) - they are
+# never hand-written, and the release fails with a clear message when no
+# released section exists for the tag (3.12).
+#
+# Release matrix (D23): linux/amd64 and linux/arm64 only - darwin is deferred,
+# windows is optional-later, and no client artifacts are ever shipped.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test ./...
+
+  binaries:
+    name: build linux/${{ matrix.goarch }}
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - goarch: amd64
+          - goarch: arm64
+    env:
+      GOOS: linux
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build goatuin-linux-${{ matrix.goarch }}
+        run: |
+          mkdir -p dist
+          GOARCH=${{ matrix.goarch }} go build -trimpath -o dist/goatuin-linux-${{ matrix.goarch }} ./cmd/goatuin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: goatuin-linux-${{ matrix.goarch }}
+          path: dist/goatuin-linux-${{ matrix.goarch }}
+          if-no-files-found: error
+
+  image:
+    name: image (GHCR, linux/amd64 + linux/arm64)
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compute image tags
+        id: tags
+        run: |
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          # GHCR requires a lowercase repository name; GitHub repos may not be.
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.tags.outputs.image }}:${{ steps.tags.outputs.version }}
+            ${{ steps.tags.outputs.image }}:latest
+
+  release:
+    name: GitHub release
+    # Both the binaries and the image must succeed before a release is
+    # published, so a tag never leaves a partial artifact set behind.
+    needs: [binaries, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate sha256 checksums
+        run: |
+          cd dist
+          sha256sum goatuin-linux-* > checksums.txt
+          cat checksums.txt
+      # The notes body is the content of the matching released section, with
+      # the "## [x.y.z]" heading itself omitted; leading/trailing blank lines
+      # are trimmed so the body matches the CHANGELOG section exactly.
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME#v}"
+          awk -v header="## [${tag}]" '
+            index($0, header) == 1 { found = 1; next }
+            found && /^## \[/ { exit }
+            found && /^\[[^]]+\]:/ { exit }
+            found { lines[++n] = $0 }
+            END {
+              first = 1
+              while (first <= n && lines[first] ~ /^[[:space:]]*$/) first++
+              last = n
+              while (last >= first && lines[last] ~ /^[[:space:]]*$/) last--
+              for (i = first; i <= last; i++) print lines[i]
+            }
+          ' CHANGELOG.md > release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "::error::CHANGELOG.md has no released section '## [${tag}]' for tag ${GITHUB_REF_NAME}. Rename [Unreleased] to [${tag}] - <date> before tagging (release procedure at the top of .github/workflows/release.yml)."
+            exit 1
+          fi
+          cat release-notes.md
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: release-notes.md
+          files: |
+            dist/goatuin-linux-amd64
+            dist/goatuin-linux-arm64
+            dist/checksums.txt

@@ -1,0 +1,24 @@
+# Build context for the P4-01 image: only the Go sources and module files are
+# needed - docs, test data, local artifacts, and the runtime files a container
+# gets from mounts are excluded.
+.git
+.gitignore
+.github
+bin
+data
+*.db
+*.db-shm
+*.db-wal
+coverage.out
+coverage.html
+.ruff_cache
+.stash
+reviews
+docs
+testdata
+Dockerfile
+docker-compose.yml
+compose.config.example.toml
+config.toml
+README.md
+CHANGELOG.md

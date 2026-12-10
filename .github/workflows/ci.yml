@@ -1,0 +1,85 @@
+# PR and main-branch checks (blueprint P4-03).
+#
+# Every job is a required check: go vet, the test suite, one race-detector job
+# over the store and admin packages, `make lint` (which composes
+# check-changelog, check-exec, check-boundary, gofmt and vet), the explicit
+# 3.12 changelog gate (a PR removing [Unreleased] must fail here), and a
+# CGO-free linux/amd64 build.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vet:
+    name: go vet
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+
+  test:
+    name: go test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+
+  # The race detector runs over the persistence and admin packages (P4-03:
+  # "store/admin tests race-clean").
+  race:
+    name: go test -race (store + admin)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test -race -count=1 ./internal/store/... ./internal/admin/...
+
+  lint:
+    name: make lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: make lint
+
+  # Explicit 3.12 gate: the changelog contract must fail the PR on its own,
+  # not only as a side effect of `make lint`.
+  changelog:
+    name: make check-changelog
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: make check-changelog
+
+  build:
+    name: build linux/amd64 (CGO off)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./cmd/goatuin
