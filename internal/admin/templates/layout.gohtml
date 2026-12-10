@@ -1,0 +1,34 @@
+{{define "head"}}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}} - goatuin</title>
+  <link rel="stylesheet" href="{{.Prefix}}/static/admin.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="{{.Prefix}}/">goatuin</a>
+  {{if .Authenticated}}
+  <nav>
+    <a href="{{.Prefix}}/">Dashboard</a>
+    <a href="{{.Prefix}}/requests">Requests</a>
+    <a href="{{.Prefix}}/config">Config</a>
+    <a href="{{.Prefix}}/playground">Playground</a>
+    <a href="{{.Prefix}}/usage">Usage</a>
+  </nav>
+  <form method="post" action="{{.Prefix}}/logout">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <button type="submit">Log out</button>
+  </form>
+  {{end}}
+</header>
+<main>
+{{end}}
+
+{{define "foot"}}
+</main>
+<footer class="muted">goatuin admin</footer>
+</body>
+</html>
+{{end}}

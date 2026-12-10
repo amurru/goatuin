@@ -217,8 +217,11 @@ func (controller *Controller) ServeChat(writer http.ResponseWriter, request *htt
 		// single-line escaping and the length cap. The raw value stays
 		// available above for any upstream use.
 		ClientVersion: observability.SanitizeIdentifier(clientVersionValue(scope.AppVersion)),
+		Route:         scope.Route,
 		PromptSHA256:  hex.EncodeToString(promptSum[:]),
 		StartedAt:     startedAt,
+		// Already bounded by the request shell; the recorder redacts it.
+		RequestPayload: scope.RequestPayload,
 	})
 
 	// Step 9: resolve remote tool-result references before anything reads the
@@ -280,17 +283,18 @@ func (controller *Controller) ServeChat(writer http.ResponseWriter, request *htt
 	}
 
 	in := driver.Context{
-		SessionID:      sessionID,
-		Provider:       backend,
-		System:         &system,
-		Messages:       hydrated,
-		TurnContext:    &turnContext,
-		Tools:          scope.Instance.ToolList(gated.Capabilities),
-		Temperature:    temperature,
-		MaxTokens:      maxTokens,
-		IsServerTool:   scope.Instance.IsServerTool,
-		TimeoutSeconds: timeoutSeconds,
-		Retries:        retries,
+		SessionID:        sessionID,
+		Provider:         backend,
+		System:           &system,
+		Messages:         hydrated,
+		TurnContext:      &turnContext,
+		Tools:            scope.Instance.ToolList(gated.Capabilities),
+		Temperature:      temperature,
+		MaxTokens:        maxTokens,
+		IsServerTool:     scope.Instance.IsServerTool,
+		TimeoutSeconds:   timeoutSeconds,
+		KeepaliveSeconds: scope.Config.KeepaliveSeconds,
+		Retries:          retries,
 		ExecuteTool: func(ctx context.Context, call turn.ToolCall) turn.ToolResult {
 			return scope.Instance.ExecuteServerTool(ctx, call)
 		},

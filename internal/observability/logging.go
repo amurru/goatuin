@@ -77,6 +77,10 @@ type RequestFields struct {
 type Logger struct {
 	slog     *slog.Logger
 	scrubber *Scrubber
+	// level is shared by the handler and every child logger, so a reload can
+	// change verbosity live (D22) without rebuilding handlers. Format is
+	// fixed at boot: changing JSON to text requires a restart.
+	level *slog.LevelVar
 }
 
 // New builds a logger from the resolved [log] configuration. An invalid level
@@ -103,8 +107,10 @@ func New(cfg Config) (*Logger, error) {
 		scrubber.SetSecrets(cfg.Secrets)
 	}
 
+	levelVar := &slog.LevelVar{}
+	levelVar.Set(level)
 	options := &slog.HandlerOptions{
-		Level:       level,
+		Level:       levelVar,
 		ReplaceAttr: scrubber.ReplaceAttr,
 	}
 
@@ -118,6 +124,7 @@ func New(cfg Config) (*Logger, error) {
 	return &Logger{
 		slog:     slog.New(&redactingHandler{inner: inner, scrubber: scrubber}),
 		scrubber: scrubber,
+		level:    levelVar,
 	}, nil
 }
 
@@ -128,6 +135,22 @@ func (l *Logger) Slog() *slog.Logger {
 		return discardLogger
 	}
 	return l.slog
+}
+
+// SetLevel changes verbosity live (D22). The handler holds a shared
+// slog.LevelVar, so every child logger derived from this one follows without a
+// rebuild. Format is intentionally not switchable at runtime: JSON and text are
+// different handlers and the choice is fixed at boot.
+func (l *Logger) SetLevel(raw string) error {
+	if l == nil || l.level == nil {
+		return nil
+	}
+	level, err := parseLevel(raw)
+	if err != nil {
+		return err
+	}
+	l.level.Set(level)
+	return nil
 }
 
 // Scrubber returns the shared scrubber. The dashboard, inspector, and config
@@ -147,7 +170,7 @@ func (l *Logger) With(args ...any) *Logger {
 	if l == nil {
 		return nil
 	}
-	return &Logger{slog: l.Slog().With(args...), scrubber: l.scrubber}
+	return &Logger{slog: l.Slog().With(args...), scrubber: l.scrubber, level: l.level}
 }
 
 // WithRequest returns a child logger carrying the request-scoped fields. Every

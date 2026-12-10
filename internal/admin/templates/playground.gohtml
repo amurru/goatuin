@@ -1,0 +1,56 @@
+{{define "playground"}}{{template "head" .}}
+<h1>Playground</h1>
+{{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+
+<div class="card">
+  <h2>Conversations</h2>
+  {{if .Conversations}}
+  <ul>
+    {{range .Conversations}}
+    <li>
+      <a href="{{$.Prefix}}/playground?conversation={{.Conversation.ID}}">{{.Conversation.Title}}</a>
+      <span class="muted">- {{timefmt .Conversation.UpdatedAt}}</span>
+      <form method="post" action="{{$.Prefix}}/playground/delete">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <input type="hidden" name="conversation_id" value="{{.Conversation.ID}}">
+        <button type="submit">Delete</button>
+      </form>
+    </li>
+    {{end}}
+  </ul>
+  {{else}}
+  <p class="muted">No playground conversations yet.</p>
+  {{end}}
+  <p><a href="{{.Prefix}}/playground?conversation=0">New conversation</a></p>
+</div>
+
+<div class="card">
+  <h2 data-playground-title>{{with .Selected}}{{.Conversation.Title}}{{else}}New conversation{{end}}</h2>
+  <div data-playground-transcript>
+    {{with .Selected}}
+    {{range .Messages}}
+    <article class="message">
+      <h3>{{.Role}}</h3>
+      <pre>{{.Content}}</pre>
+    </article>
+    {{end}}
+    {{end}}
+  </div>
+  <p class="muted" data-playground-status>Ready.</p>
+  <div data-playground-banner></div>
+  <form data-playground-form data-endpoint="{{.Prefix}}/playground/chat">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <input type="hidden" name="conversation_id" value="{{with .Selected}}{{.Conversation.ID}}{{else}}0{{end}}">
+    <label>Model
+      <select name="model">
+        {{range .Models}}<option value="{{.Alias}}"{{if .Selected}} selected{{end}}>{{.Alias}}{{if .Name}} - {{.Name}}{{end}}</option>{{end}}
+      </select>
+    </label>
+    <label>Message
+      <textarea name="message" rows="4" required></textarea>
+    </label>
+    <button type="submit">Send</button>
+  </form>
+</div>
+<script src="{{.Prefix}}/static/playground.js" defer></script>
+{{template "foot" .}}{{end}}

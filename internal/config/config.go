@@ -232,8 +232,10 @@ func (config *Config) LookupModel(alias string) (*Model, bool) {
 }
 
 // RestartOnlyChanges reports which restart-only keys differ between this
-// snapshot and base, in the order of RestartOnlyKeys. It returns nil when base
-// is nil (a boot load has nothing to compare against).
+// snapshot and base, in the order of RestartOnlyKeys. log.format is appended
+// when it changed: the slog handler type is fixed at boot, so it is refused at
+// reload like a restart-only key. It returns nil when base is nil (a boot load
+// has nothing to compare against).
 func (config *Config) RestartOnlyChanges(base *Config) []string {
 	if base == nil {
 		return nil
@@ -248,10 +250,27 @@ func (config *Config) RestartOnlyChanges(base *Config) []string {
 	if config.Admin.Enabled != base.Admin.Enabled {
 		changes = append(changes, "admin.enabled")
 	}
-	if config.Admin.Prefix != base.Admin.Prefix {
+	if normalizeAdminPrefix(config.Admin.Prefix) != normalizeAdminPrefix(base.Admin.Prefix) {
 		changes = append(changes, "admin.prefix")
 	}
+	if config.Log.Format != base.Log.Format {
+		changes = append(changes, "log.format")
+	}
 	return changes
+}
+
+// normalizeAdminPrefix mirrors admin.NormalizePrefix for comparison without
+// importing the admin package (config sits below it): a missing leading slash
+// is added, trailing slashes are dropped, and the root mount normalizes to "".
+// A semantically identical rewrite ("/admin/" -> "/admin") is not a change.
+func normalizeAdminPrefix(prefix string) string {
+	if prefix == "" {
+		return "/admin"
+	}
+	if !strings.HasPrefix(prefix, "/") {
+		prefix = "/" + prefix
+	}
+	return strings.TrimRight(prefix, "/")
 }
 
 // String renders a redacted summary: no secret value and no resolved auth

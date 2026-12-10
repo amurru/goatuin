@@ -1,0 +1,83 @@
+{{define "request"}}{{template "head" .}}
+<h1>Request {{.Request.ID}}</h1>
+{{if .Live}}<p class="muted">Live view from the in-memory inspector ring: this request may still be running and its stored row may lag or be incomplete.</p>{{end}}
+<dl>
+  <dt>Trace</dt><dd>{{.Request.TraceID}}</dd>
+  <dt>Session</dt><dd>{{.Request.SessionID}}</dd>
+  <dt>Invocation</dt><dd>{{.Request.InvocationID}}</dd>
+  <dt>Model</dt><dd>{{.Request.ModelAlias}} ({{.Request.ModelID}})</dd>
+  <dt>Protocol</dt><dd>{{.Request.Protocol}}</dd>
+  <dt>Route</dt><dd>{{if .Request.Route}}{{.Request.Route}}{{else}}-{{end}}</dd>
+  <dt>Client version</dt><dd>{{if .Request.ClientVersion}}{{.Request.ClientVersion}}{{else}}-{{end}}</dd>
+  <dt>Outcome</dt><dd>{{if .Request.Outcome}}{{.Request.Outcome}}{{else}}<span class="muted">in flight</span>{{end}}</dd>
+  <dt>Started</dt><dd>{{timefmt .Request.StartedAt}}</dd>
+  <dt>Duration</dt><dd>{{.Request.DurationMs}} ms</dd>
+  <dt>TTFT</dt><dd>{{if .Request.TTFTms}}{{.Request.TTFTms}} ms{{else}}-{{end}}</dd>
+  {{if .Request.ErrorCode}}
+  <dt>Error code</dt><dd class="error">{{.Request.ErrorCode}}</dd>
+  {{end}}
+</dl>
+
+{{if .Request.ErrorDetail}}
+<h2>Error detail</h2>
+<pre class="error">{{.Request.ErrorDetail}}</pre>
+{{end}}
+
+<h2>Tool sequence</h2>
+{{if .ToolSequence}}
+<ol>
+  {{range .ToolSequence}}<li>{{.}}</li>{{end}}
+</ol>
+{{else}}
+<p class="muted">No server tools ran in this request.</p>
+{{end}}
+
+<h2>LLM calls</h2>
+{{if .Request.Turns}}
+<table>
+  <thead><tr><th>Iteration</th><th>LLM duration</th><th>TTFT</th><th>Input</th><th>Output</th><th>Cached</th><th>Cache creation</th><th>Tools so far</th></tr></thead>
+  <tbody>
+  {{range .Request.Turns}}
+    <tr>
+      <td>{{.Iteration}}</td>
+      <td>{{.LlmDurationMs}} ms</td>
+      <td>{{if .TTFTms}}{{.TTFTms}} ms{{else}}-{{end}}</td>
+      <td>{{.InputTokens}}</td>
+      <td>{{.OutputTokens}}</td>
+      <td>{{.CachedTokens}}</td>
+      <td>{{.CacheCreationTokens}}</td>
+      <td>{{range .ToolNames}}{{.}} {{end}}</td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p>No turns recorded for this request.</p>
+{{end}}
+
+<h2>Frame timeline</h2>
+{{if .Timeline}}
+{{if .TimelineDropped}}<p class="muted">{{.TimelineDropped}} earlier frames were dropped by the timeline ring.</p>{{end}}
+<table>
+  <thead><tr><th>Time</th><th>Type</th><th>Payload</th><th>Delivery</th></tr></thead>
+  <tbody>
+  {{range .Timeline}}
+    <tr>
+      <td>{{if .Time}}{{.Time}}{{else}}-{{end}}</td>
+      <td>{{.Type}}</td>
+      <td><pre>{{.Payload}}</pre></td>
+      <td>{{if .Delivered}}delivered{{else}}<span class="muted">undelivered</span>{{end}}</td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p>No frame timeline recorded (inspector content may be off).</p>
+{{end}}
+
+<h2>Request payload</h2>
+<pre>{{if .Request.RequestPayload}}{{.Request.RequestPayload}}{{else}}-{{end}}</pre>
+
+<h2>Stored response payload</h2>
+<pre>{{if .Request.ResponsePayload}}{{.Request.ResponsePayload}}{{else}}-{{end}}</pre>
+{{template "foot" .}}{{end}}

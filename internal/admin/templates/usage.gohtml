@@ -1,0 +1,61 @@
+{{define "usage"}}{{template "head" .}}
+<h1>Usage</h1>
+{{with .Usage}}
+{{$usage := .}}
+<nav class="range-picker" aria-label="Usage range">
+  {{range .Ranges}}<a href="{{$.Prefix}}/usage?range={{.Days}}"{{if .Active}} class="active"{{end}}>{{.Days}} days</a>{{end}}
+</nav>
+<p class="muted">Daily token totals from {{.Since}} to {{.Today}}.</p>
+
+{{if .Empty}}
+<p>No usage recorded in the selected range.</p>
+{{else}}
+{{$chart := .Chart}}
+<section class="card">
+  <h2>Stacked tokens per day</h2>
+  <svg class="usage-chart" viewBox="0 0 {{$chart.Width}} {{$chart.Height}}" role="img" aria-label="Stacked token usage per day">
+    {{range $chart.Grid}}
+    <line class="grid" x1="{{$chart.PlotX}}" y1="{{.Y}}" x2="{{$chart.PlotRight}}" y2="{{.Y}}"></line>
+    <text class="axis" x="4" y="{{.Y}}">{{.Label}}</text>
+    {{end}}
+    {{range $chart.Bars}}{{range .Segments}}<rect class="series-{{.Series}}" x="{{.X}}" y="{{.Y}}" width="{{.Width}}" height="{{.Height}}"><title>{{.Title}}</title></rect>{{end}}{{end}}
+    {{range $chart.XLabels}}<text class="axis x" x="{{.X}}" y="{{$chart.XLabelY}}">{{.Text}}</text>{{end}}
+  </svg>
+  <p class="legend">{{range $chart.Legend}}<span class="legend-item"><svg class="legend-swatch" viewBox="0 0 10 10" aria-hidden="true"><rect class="series-{{.Series}}" width="10" height="10"></rect></svg>{{.Model}}</span>{{end}}</p>
+</section>
+
+<h2>Per model</h2>
+<table>
+  <thead><tr><th>Model</th><th>Days</th><th>Requests</th><th>Input</th><th>Output</th><th>Cached</th><th>Cache creation</th><th>Total</th><th>Avg/day</th>{{if $usage.HasCost}}<th>Cost</th>{{end}}</tr></thead>
+  <tbody>
+  {{range .Models}}
+    <tr data-model="{{.Model}}">
+      <td><code>{{.Model}}</code></td>
+      <td>{{.Days}}</td>
+      <td>{{.Requests}}</td>
+      <td>{{.Input}}</td>
+      <td>{{.Output}}</td>
+      <td>{{.Cached}}</td>
+      <td>{{.Creation}}</td>
+      <td>{{.Total}}</td>
+      <td>{{.Average}}</td>
+      {{if $usage.HasCost}}<td>{{.Cost}}</td>{{end}}
+    </tr>
+  {{end}}
+    <tr class="totals" data-model="total">
+      <td>{{.Totals.Model}}</td>
+      <td>{{.Totals.Days}}</td>
+      <td>{{.Totals.Requests}}</td>
+      <td>{{.Totals.Input}}</td>
+      <td>{{.Totals.Output}}</td>
+      <td>{{.Totals.Cached}}</td>
+      <td>{{.Totals.Creation}}</td>
+      <td>{{.Totals.Total}}</td>
+      <td>{{.Totals.Average}}</td>
+      {{if $usage.HasCost}}<td>{{.Totals.Cost}}</td>{{end}}
+    </tr>
+  </tbody>
+</table>
+{{end}}
+{{end}}
+{{template "foot" .}}{{end}}

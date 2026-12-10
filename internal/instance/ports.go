@@ -113,6 +113,12 @@ func InlineToolResults() ToolResultStore {
 // Recorder port (the inspector seam, blueprint 3.11)
 // ---------------------------------------------------------------------
 
+// DefaultFrameRingSize bounds one request's frame timeline in every
+// TurnRecorder implementation. The in-memory ring and the persistence leg must
+// agree on it: a smaller persistence bound would silently drop frames the ring
+// still shows (and the terminal done/error frame with them).
+const DefaultFrameRingSize = 1024
+
 // RequestEvent is emitted once per request, after model resolution and before
 // the stream starts.
 type RequestEvent struct {
@@ -123,8 +129,17 @@ type RequestEvent struct {
 	ModelID       string
 	Protocol      string
 	ClientVersion string
-	PromptSHA256  string
-	StartedAt     time.Time
+	// Route labels the surface that produced the turn (CLI chat or the admin
+	// playground). It is a bounded enum, never a raw request path.
+	Route        string
+	PromptSHA256 string
+	StartedAt    time.Time
+	// RequestPayload is the captured raw chat request body, bounded to
+	// inspector.max_payload_bytes by its producer. It is empty when payload
+	// capture is off or the surface has no raw JSON body (the playground).
+	// Recorder implementations that persist it are responsible for DEV-4
+	// redaction; producers must not redact it themselves.
+	RequestPayload string
 }
 
 // FrameEvent is emitted once per loop dispatch command, including sends muted

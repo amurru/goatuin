@@ -1,0 +1,36 @@
+{{define "requests"}}{{template "head" .}}
+<h1>Requests</h1>
+<form method="get" action="{{.Prefix}}/requests" class="card">
+  <label>Session <input name="session_id" value="{{.Filter.SessionID}}"></label>
+  <label>Model <input name="model" value="{{.Filter.ModelAlias}}"></label>
+  <label>Outcome <input name="outcome" value="{{.Filter.Outcome}}"></label>
+  <label>Error code <input name="error" value="{{.Filter.ErrorCode}}"></label>
+  <button type="submit">Filter</button>
+  <a href="{{.Prefix}}/requests">Clear</a>
+</form>
+{{if .Requests}}
+<table>
+  <thead><tr><th>ID</th><th>Session</th><th>Model</th><th>Outcome</th><th>Error</th><th>Started</th><th>Duration</th></tr></thead>
+  <tbody>
+  {{range .Requests}}
+    <tr>
+      <td><a href="{{$.Prefix}}/requests/{{.ID}}">{{.ID}}</a></td>
+      <td>{{.SessionID}}</td>
+      <td>{{.ModelAlias}}</td>
+      <td>{{if .Outcome}}{{.Outcome}}{{else}}<span class="muted">in flight</span>{{end}}</td>
+      <td>{{if .ErrorCode}}{{.ErrorCode}}{{else}}-{{end}}</td>
+      <td>{{timefmt .StartedAt}}</td>
+      <td>{{.DurationMs}} ms</td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p>No requests match this filter.</p>
+{{end}}
+<p class="muted">
+  Page {{.Page}}
+  {{if .HasPrev}} - <a href="{{.PrevLink}}">newer</a>{{end}}
+  {{if .HasNext}} - <a href="{{.NextLink}}">older</a>{{end}}
+</p>
+{{template "foot" .}}{{end}}

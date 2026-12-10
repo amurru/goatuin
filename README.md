@@ -10,14 +10,16 @@
   interface on the roadmap.
 </p>
 
-**Status: P2 live.** The protocol core plus the live server and engine
-completion are implemented, reviewed, and tested end to end — including
+**Status: P3 live.** The protocol core, the live server and engine
+completion, persistence, the admin UI, and usage charts are implemented,
+reviewed, and tested end to end — including
 against the real `atuin` CLI (`atuin ai inline --api-endpoint
 http://localhost:8080` streams turns from a local Ollama model through
 goatuin). Multiturn continuation, safety escalation, hostile-stream
-robustness, fixture replay, the Responses adapter, live web tools, and
-`/metrics` (deny by default) are shipped. Persistence, the admin UI unlock
-for `/metrics`, and packaging are later phases (see [Roadmap](#roadmap)).
+robustness, fixture replay, the Responses adapter, live web tools,
+SQLite storage, admin authentication with dashboard/inspector/config
+editor/playground, and `/metrics` (admin-session-gated) are shipped.
+Packaging is the later phase (see [Roadmap](#roadmap)).
 
 ## Credit
 
@@ -84,7 +86,7 @@ For a hosted upstream, set `endpoint` and `api_key` (inline, `{ env = ... }`,
 or `{ cmd = ... }`) in the server config instead. Full key reference:
 [`docs/CONFIG.md`](docs/CONFIG.md).
 
-## What works today (shipped: P0 + P1 + P2)
+## What works today (shipped: P0 + P1 + P2 + P3)
 
 - **Wire parity** — chat turns, tool calls/results, streaming SSE, session
   IDs, capabilities, model catalog, and the complete pre-stream error table,
@@ -103,9 +105,9 @@ or `{ cmd = ... }`) in the server config instead. Full key reference:
 - **Live web tools** — `web_search`/`web_scrape` registered per configured
   key and executed over the live HTTP transport (P2-03); DEV-6 caps enforced
   before any outbound call.
-- **Observability** — `/metrics` Prometheus exposition (deny by default:
-  302 to `/admin/login` until P3 admin sessions supply the allow-checker;
-  ADR 0012), plus `-dump-prompt` and structured slog with a shared secret
+- **Observability** — `/metrics` Prometheus exposition (admin-session-gated:
+  unauthenticated scrapes get 302 to `/admin/login`; P3 admin sessions supply
+  the allow-checker; ADR 0012), plus `-dump-prompt` and structured slog with a shared secret
   scrubber on every record.
 - **Mechanical guardrails** — `net/http` allowlist and exec-confinement
   checks run under plain `go test` and `make lint`.
@@ -130,9 +132,9 @@ These are deliberate, documented, and tested — not parity gaps:
 | Multiturn continuation + safety-escalation e2e | ✅ shipped (P2-06) |
 | Hostile-stream robustness e2e | ✅ shipped (P2-07) |
 | Fixture replay integration (11 files / 7 scenarios) | ✅ shipped (P2-04) |
-| Admin UI (dashboard, inspector, config editor, playground) | 🔲 P3 |
-| SQLite store + retention | 🔲 P3 |
-| `/metrics` (admin-session-only) | ✅ shipped, deny by default (P2-05, ADR 0012; P3 admin sessions supply the unlock) |
+| Admin UI (dashboard, inspector, config editor, playground) | ✅ shipped (P3-03..P3-10, ADRs 0013..0016) |
+| SQLite store + retention | ✅ shipped (P3-01/P3-02, ADR 0016) |
+| `/metrics` (admin-session-only) | ✅ shipped, fully unlocked by P3 admin sessions (P2-05 deny by default, ADR 0012) |
 | Docker Compose + multi-arch releases | 🔲 P4 |
 
 Known divergences from the reference (16 MiB/400 body cap, models key order,
@@ -151,7 +153,8 @@ silent.
   policy with the container recipe.
 - [`docs/CONFIG.md`](docs/CONFIG.md) — every configuration key.
 - [`docs/ADMIN.md`](docs/ADMIN.md) / [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)
-  — planned surfaces (P3/P4 stubs, marked as such).
+  — admin operator guide (P3 live) / deployment and packaging
+  (P4 stub, marked as such).
 
 Architecture decision records:
 
@@ -166,7 +169,11 @@ Architecture decision records:
   [`0009`](docs/adr/0009-dial-time-egress-guard.md) (D30),
   [`0010`](docs/adr/0010-mechanical-package-boundaries.md),
   [`0011`](docs/adr/0011-responses-adapter-layout.md) (P2-01/P2-02),
-  [`0012`](docs/adr/0012-metrics-deny-by-default.md) (P2-05)
+  [`0012`](docs/adr/0012-metrics-deny-by-default.md) (P2-05),
+  [`0013`](docs/adr/0013-admin-session-csrf-model.md) (P3-03/P3-04),
+  [`0014`](docs/adr/0014-inspector-bounded-queue.md) (P3-06),
+  [`0015`](docs/adr/0015-config-editor-mask-restore.md) (P3-07),
+  [`0016`](docs/adr/0016-noopstore-mode.md) (P3-01/P3-02)
 
 Planning and review:
 

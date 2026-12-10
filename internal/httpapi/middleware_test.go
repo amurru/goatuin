@@ -87,6 +87,83 @@ func TestOversizedChunkedBodyRejected(t *testing.T) {
 	}
 }
 
+// TestRequestBodyCapturedForInspector is the M1 producer acceptance: the raw
+// chat body lands on the request scope only when inspector.content is "full",
+// strictly bounded to max_payload_bytes, while the JSON decode is unaffected.
+func TestRequestBodyCapturedForInspector(t *testing.T) {
+	small := `{"messages":[{"role":"user","content":"hi"}]}`
+	large := `{"messages":[{"role":"user","content":"` + strings.Repeat("a", 500) + `"}]}`
+
+	cases := []struct {
+		name       string
+		toml       string
+		body       string
+		wantLimit  int
+		wantMarker bool
+	}{
+		{
+			name:      "full keeps the complete body under the bound",
+			toml:      serverTestConfig,
+			body:      small,
+			wantLimit: 4096,
+		},
+		{
+			name:       "full truncates strictly at max_payload_bytes",
+			toml:       serverTestConfigWith("[inspector]\ncontent = \"full\"\nmax_payload_bytes = 64\n"),
+			body:       large,
+			wantLimit:  64,
+			wantMarker: true,
+		},
+		{
+			name: "off captures nothing",
+			toml: serverTestConfigWith("[inspector]\ncontent = \"off\"\n"),
+			body: small,
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			source := NewStaticSource(mustSnapshot(t, testCase.toml))
+			var got *Scope
+			server := newTestServer(t, source, nil, func(options *Options) {
+				options.Chat = chatHandlerFunc(func(writer http.ResponseWriter, _ *http.Request, scope *Scope) {
+					got = scope
+					writer.WriteHeader(http.StatusOK)
+				})
+			})
+
+			recorder := perform(server, http.MethodPost, RouteChat, testCase.body, nil)
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200 (body %q)", recorder.Code, recorder.Body.String())
+			}
+			if got == nil {
+				t.Fatal("chat handler did not receive a scope")
+			}
+			if got.Params == nil {
+				t.Fatal("body capture broke the JSON decode: Params is nil")
+			}
+			if testCase.wantLimit == 0 {
+				if got.RequestPayload != "" {
+					t.Fatalf("RequestPayload = %q, want empty with content off", got.RequestPayload)
+				}
+				return
+			}
+			if len(got.RequestPayload) > testCase.wantLimit {
+				t.Fatalf("RequestPayload length = %d, want <= %d", len(got.RequestPayload), testCase.wantLimit)
+			}
+			if testCase.wantMarker != strings.Contains(got.RequestPayload, "(truncated)") {
+				t.Fatalf("RequestPayload = %q, wantMarker %v", got.RequestPayload, testCase.wantMarker)
+			}
+			if !testCase.wantMarker && got.RequestPayload != testCase.body {
+				t.Fatalf("RequestPayload = %q, want the complete body %q", got.RequestPayload, testCase.body)
+			}
+			if !strings.HasPrefix(got.RequestPayload, `{"messages":`) {
+				t.Fatalf("RequestPayload = %q, want the raw body prefix", got.RequestPayload)
+			}
+		})
+	}
+}
+
 func TestMalformedJSONRejected(t *testing.T) {
 	const wantBody = `{"error":"invalid_request","message":"Failed to decode request parameters: invalid JSON"}`
 

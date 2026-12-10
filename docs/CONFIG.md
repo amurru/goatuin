@@ -1,12 +1,16 @@
 # Configuration
 
-Status: **implemented (P1-01).** The TOML v1 loader, strict-shape extraction
-with unknown-key tolerance, inline/env/cmd secrets, per-model overrides, web
-keys, validation with operator-facing boot errors, DEV-2 endpoint rejection,
-restart-only tagging, and the atomic `Holder` snapshot are live in
-`internal/config`. The example file is
+Status: **P3 live for this page's keys.** The TOML v1 loader, strict-shape
+extraction with unknown-key tolerance, inline/env/cmd secrets, per-model
+overrides, web keys, validation with operator-facing boot errors, DEV-2
+endpoint rejection, restart-only tagging, the atomic `Holder` snapshot, the
+SQLite `db_path` wiring (P3-01/P3-02 with retention defaults), the live
+`[admin]` keys (P3-03/P3-04), and the live `[inspector]` capture policy
+(P3-06) are implemented in `internal/config`, `internal/store`, and
+`internal/admin`. The example file is
 `internal/config/example/config.example.toml`. The Elixir
-`server/config.example.toml` loads unchanged.
+`server/config.example.toml` loads unchanged. Toolchain: `go 1.26.0`
+(required by `modernc.org/sqlite v1.60.1`; see `go.mod`).
 
 `docs/SECURITY.md` owns the secret-handling rules and the execution policy
 (3.14/D29). The dial-time half of the endpoint policy is ADR 0009; the
@@ -51,11 +55,11 @@ not "disabled").
 | `extra_guidance` | string | absent (nil) | Non-string -> `Config extra_guidance must be a string` | Host prompt input (P1-02). An explicitly empty value means absent; a non-empty value becomes set. Pinned by `config_test.go` (`TestExtraGuidanceEmptyIsNil`). |
 | `keepalive_seconds` | integer | `15` | Non-integer -> `Config keepalive_seconds must be an integer`; `<= 0` -> `Config keepalive_seconds must be greater than 0` | SSE keepalive cadence (P1-07). Pinned by `config_test.go` (`TestKeepaliveAndBodyLimit`). See `docs/PROTOCOL.md`. |
 | `auth_token` | secret | unset (open) | Same union/wording as `api_key` with the `auth_token` label | CLI bearer token. Empty = open surface; set = exact `Bearer <token>` gate on `/api/cli/*` (see `docs/PROTOCOL.md`). Never unlocks admin or `/metrics`. |
-| `db_path` | path string | `""` (no store) | Non-string -> `Config db_path must be a string` | **Restart-only. Wired-later (P3):** names the SQLite file, but the store, migrations, and request logging land in P3. Empty means NoopStore mode (CLI works, `/readyz` ignores the DB). |
+| `db_path` | path string | `""` (no store) | Non-string -> `Config db_path must be a string` | **Live (P3-01/P3-02):** names the SQLite file. Empty means NoopStore mode (CLI works, `/readyz` ignores the DB, admin renders the `Store not configured` 503). When set, boot opens, migrates (`schema_migrations`, forward-only, idempotent), and applies `PRAGMA journal_mode=WAL` plus `busy_timeout=5000` (pinned by `internal/store/sqlite/store_test.go` `TestOpenConfiguresWALAndBusyTimeout`); retention prunes `request_log` to 10,000 rows / 30 days and raw `usage_events` to 90 days with daily aggregates kept (pinned by `internal/store/retention_test.go`, `internal/store/aggregate_test.go`). **Restart-only.** Pinned by `config_test.go`; reload behavior in Restart-only keys below. |
 | `request_body_limit_mb` | integer | `16` | Non-integer -> `Config request_body_limit_mb must be an integer`; `<= 0` -> `Config request_body_limit_mb must be greater than 0` | CLI body cap in MiB (D6). Pinned by `config_test.go` (`TestKeepaliveAndBodyLimit`). 16 MiB / 400 `invalid_request` is the documented divergence from the reference's 8 MiB / 413. See `docs/PROTOCOL.md` for the exact bodies. |
 | `[log]` | table | `level = "info"`, `format = "json"` | Non-table -> `Config [log] must be a table`; bad level -> `Config log.level must be one of "debug", "info", "warn", or "error", got "..."`; bad format -> `Config log.format must be "json" or "text", got "..."` | Live in P1-09 (slog setup, request-scoped fields, shared scrubber). Pinned by `config_test.go` (`TestInspectorAndLogValidation`). |
-| `[inspector]` | table | `content = "full"`, `max_payload_bytes = 4096` | Non-table -> `Config [inspector] must be a table`; bad content -> `Config inspector.content must be "full" or "off", got "..."`; non-positive max -> `Config inspector.max_payload_bytes must be an integer` / `Config inspector.max_payload_bytes must be greater than 0` | **Partially wired-later (P3-06):** `content` validates now; `max_payload_bytes` is threaded into the live per-frame recorder cap (`internal/httpapi/sink.go`), defaulting to 4096. Persistence (bounded queue, DB leg) lands in P3. Pinned by `config_test.go` (`TestInspectorAndLogValidation`) and `controller_test.go` (`TestServeChatInspectorPayloadLimit`). |
-| `[admin]` | table | `enabled = true`, `prefix = "/admin"`, `session_ttl_hours = 168` | Non-table -> `Config [admin] must be a table`; bad enabled -> `Config admin.enabled must be a boolean`; bad prefix -> `Config admin.prefix must be a string` / `Config admin.prefix must start with "/"`; bad TTL -> `Config admin.session_ttl_hours must be an integer` / `Config admin.session_ttl_hours must be greater than 0` | **Wired-later (P3):** `enabled` and `prefix` are **restart-only**; the UI (auth, CSRF, dashboard, editor, playground), the 2 MiB admin body cap, and the 4 KiB login cap land in P3. The values validate now so bad admin config fails at boot, not at P3 wiring time. Pinned by `config_test.go` (`TestAdminDefaultsAndValidation`, `TestRestartOnlyClassification`). |
+| `[inspector]` | table | `content = "full"`, `max_payload_bytes = 4096` | Non-table -> `Config [inspector] must be a table`; bad content -> `Config inspector.content must be "full" or "off", got "..."`; non-positive max -> `Config inspector.max_payload_bytes must be an integer` / `Config inspector.max_payload_bytes must be greater than 0` | **Live (P3-06):** `content = "full"` stores DEV-4-redacted payloads truncated to `max_payload_bytes` per payload; `"off"` stores metadata only (zero payload bytes). The per-frame recorder cap honors the value live (default 4096). Persistence runs through the bounded 1024-slot drop-oldest queue (`goatuin_inspector_dropped_total` / `goatuin_inspector_queue_depth`). Pinned by `config_test.go` (`TestInspectorAndLogValidation`), `controller_test.go` (`TestServeChatInspectorPayloadLimit`), `internal/store/recorder_test.go`, and `internal/admin/requests_test.go`. |
+| `[admin]` | table | `enabled = true`, `prefix = "/admin"`, `session_ttl_hours = 168` | Non-table -> `Config [admin] must be a table`; bad enabled -> `Config admin.enabled must be a boolean`; bad prefix -> `Config admin.prefix must be a string` / `Config admin.prefix must start with "/"`; bad TTL -> `Config admin.session_ttl_hours must be an integer` / `Config admin.session_ttl_hours must be greater than 0` | **Live (P3-03/P3-04):** `enabled` and `prefix` are **restart-only**; the UI (auth, CSRF, dashboard, editor, playground), the 2 MiB admin body cap, and the 4 KiB login cap are live. Pinned by `config_test.go` (`TestAdminDefaultsAndValidation`, `TestRestartOnlyClassification`). |
 
 ## `[[models]]` entries
 

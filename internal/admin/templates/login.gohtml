@@ -1,0 +1,16 @@
+{{define "login"}}{{template "head" .}}
+<section class="card narrow">
+  <h1>Sign in</h1>
+  {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+  <form method="post" action="{{.Prefix}}/login">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <label>Username
+      <input type="text" name="username" autocomplete="username" required>
+    </label>
+    <label>Password
+      <input type="password" name="password" autocomplete="current-password" required>
+    </label>
+    <button type="submit">Sign in</button>
+  </form>
+</section>
+{{template "foot" .}}{{end}}

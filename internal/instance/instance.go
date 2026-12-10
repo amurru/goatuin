@@ -40,8 +40,13 @@ type Instance struct {
 	capabilities []CapabilityBinding
 	limiter      Limiter
 	recorder     TurnRecorder
-	toolResults  ToolResultStore
-	observer     Observer
+	// recorderFactory, when set, builds a fresh recorder per request and
+	// takes precedence over recorder. Recorder is called once per request by
+	// the controller, so this is what keeps concurrent requests' 3.11 event
+	// streams correlated for a per-request persistence consumer.
+	recorderFactory func() TurnRecorder
+	toolResults     ToolResultStore
+	observer        Observer
 	// metrics is the optional process-wide metrics registry. When present the
 	// controller records controller/driver-level families and derives a
 	// per-turn metrics observer (P2-05).
@@ -101,6 +106,16 @@ func WithRecorder(recorder TurnRecorder) Option {
 			recorder = NullRecorder{}
 		}
 		instance.recorder = recorder
+	}
+}
+
+// WithRecorderFactory installs a per-request recorder factory. It takes
+// precedence over WithRecorder: the controller calls Instance.Recorder once
+// per request, so the factory gives each request its own recorder and keeps
+// concurrent 3.11 event streams correlated.
+func WithRecorderFactory(factory func() TurnRecorder) Option {
+	return func(instance *Instance) {
+		instance.recorderFactory = factory
 	}
 }
 
@@ -305,8 +320,17 @@ func (i *Instance) FetchToolResult(userID, toolUseID string) (string, bool) {
 	return i.toolResults.Fetch(userID, toolUseID)
 }
 
-// Recorder returns the inspector recorder (never nil).
+// Recorder returns the inspector recorder (never nil). When the composition
+// installed a per-request factory, every call builds a fresh recorder: the
+// controller calls Recorder once per request, and the 3.11 events after
+// RequestReceived carry no request identity, so per-request instances are the
+// only way a persistence recorder can correlate concurrent requests.
 func (i *Instance) Recorder() TurnRecorder {
+	if i.recorderFactory != nil {
+		if recorder := i.recorderFactory(); recorder != nil {
+			return recorder
+		}
+	}
 	return i.recorder
 }
 

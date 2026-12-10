@@ -78,6 +78,11 @@ type Context struct {
 	// overrides the Driver-level WithAttemptLog hook. The hook is best-effort:
 	// a panic or a slow callback never fails or delays the turn.
 	AttemptLog func(AttemptEvent)
+	// KeepaliveSeconds is the resolved keepalive cadence for this turn. Zero
+	// keeps the Driver-level default; the controller fills it from the
+	// captured config so a reload changes the cadence without a restart
+	// (D22).
+	KeepaliveSeconds int
 }
 
 // AttemptEvent describes one pre-stream upstream attempt outcome. Attempt is

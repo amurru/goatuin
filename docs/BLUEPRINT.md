@@ -1144,7 +1144,7 @@ reproduce (same scenarios, same expected values); file paths are under the repo 
 - **Objective**: Establish the Go module, build/test baseline, licensing skeleton, and
   the documentation-and-changelog scaffolding required by 3.12.
 - **Dependencies**: none.
-- **Files**: `go.mod` (module `github.com/amurru/goatuin`, `go 1.25`), `cmd/goatuin/main.go`
+- **Files**: `go.mod` (module `github.com/amurru/goatuin`, `go 1.25`; raised to `go 1.26.0` at P3-01 because `modernc.org/sqlite v1.60.1` declares that minimum), `cmd/goatuin/main.go`
   (stub that parses `-config` and exits with a clear message), `LICENSE` (Apache-2.0 full text),
   `NOTICE` (credits atuinsh for prompt/tool text and fixtures), `.gitignore`, `Makefile`
   (`build`, `test`, `lint`, `check-changelog`, **`check-exec` (3.14/D29 - fails naming any
@@ -3490,7 +3490,7 @@ reproduce (same scenarios, same expected values); file paths are under the repo 
 - **Objective**: Static, small, non-root image.
 - **Dependencies**: P0-01..P3 (binary complete).
 - **Files**: `Dockerfile`, `.dockerignore`.
-- **Behavior**: stage 1 `golang:1.25` with `CGO_ENABLED=0`, builds `goatuin` and embeds
+- **Behavior**: stage 1 `golang:1.25` (use the toolchain declared by `go.mod`, which is `go 1.26.0` since P3-01) with `CGO_ENABLED=0`, builds `goatuin` and embeds
   assets; final stage `FROM scratch` (or distroless/static) with only the binary, `EXPOSE
   8080`, `USER nonroot`, `HEALTHCHECK` hitting `/healthz`; default config path
   `/etc/goatuin/config.toml`, data dir `/data`.
@@ -3932,7 +3932,10 @@ Numbered for reference from the specs and the changelog.
   Reload refuses changed values (old kept), logs one warning each, and the dashboard
   shows a restart-required indicator (3.8, P3-08). Everything else - including secrets
   resolution, models, per-model overrides, web tools, logging, inspector policy, and
-  the concise flag - is live-reloadable.
+  the concise flag - is live-reloadable. Amendment (P3 review M4): `[log] format` is
+  additionally restart-only - the slog handler encoding is fixed at boot, so a changed
+  format is kept at the running value and surfaced in the pending-restart indicator
+  rather than reported as applied; `[log] level` remains live.
 - **D23 - Release matrix** (operator decision 5): linux-only v1 - `goatuin-linux-amd64`
   and `goatuin-linux-arm64` binaries + multi-arch linux GHCR images; darwin deferred,
   windows optional-later, no client artifacts ever (P4-03).

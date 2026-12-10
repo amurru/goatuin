@@ -1,11 +1,12 @@
 # Security
 
-Status: **P2 live (2026-12-06).** This document describes the security posture
-of the live P2 server - the HTTP routes and CLI bearer auth, the TOML
+Status: **P3 live.** This document describes the security posture of
+the live P3 server - the HTTP routes and CLI bearer auth, the TOML
 configuration loader and secret resolution, the upstream driver (both
 adapters), structured logging, the live web-tool transport, fixture replay,
-and `/metrics` - on top of the P0 protocol core. The admin UI and persistence
-are later phases and are marked as such.
+`/metrics` (admin-session-gated), the SQLite store, the admin UI (auth,
+CSRF, dashboard, inspector, config editor, playground, usage), and
+retention.
 
 ## Trust model
 
@@ -31,9 +32,9 @@ summary.
 |---|---|---|
 | DEV-1 | Hardened safety scanner: detection fires on the dangerous construct, no tier-one keyword gate, no weakening opt-out. | **Implemented (P0-06).** |
 | DEV-2 | Per-model base URLs resolving to link-local or cloud-metadata addresses are rejected; loopback and RFC1918 stay allowed. | **Implemented in endpoint validation (P0-18/P1-01).** Boot errors are live, the dial-time guard (P1-12, ADR 0009) re-checks every connection; both adapters (`openaiendpoint` and `responses`) inherit it (P2-01). |
-| DEV-3 | Admin `POST /login` bodies capped at 4 KiB. | Planned, P3-03/P3-04. |
-| DEV-4 | One shared credential scrubber for logs, inspector, dashboard, and the config-editor warning feed. | **Implemented for the live path (P1-09/P1-05).** The logger and inspector-payload paths share one scrubber; the dashboard and config-editor legs land with P3-05/P3-06/P3-07. |
-| DEV-5 | Client-supplied identifiers (`invocation_id`, User-Agent version token) are single-line-escaped before logging or inspection. | **Implemented (P1-03/P1-09/P1-05).** The log fields and the inspector `RequestReceived` payload are sanitized and length-capped; the raw values stay available for upstream use. |
+| DEV-3 | Admin `POST /login` bodies capped at 4 KiB. | **Implemented (P3-03/P3-04).** |
+| DEV-4 | One shared credential scrubber for logs, inspector, dashboard, and the config-editor warning feed. | **Implemented (P1-09/P3-05/P3-06/P3-07).** |
+| DEV-5 | Client-supplied identifiers (`invocation_id`, User-Agent version token) are single-line-escaped before logging or inspection. | **Implemented (P1-03/P1-09/P3-02).** The log fields and the inspector `RequestReceived` payload are sanitized and length-capped; the raw values stay available for upstream use. |
 | DEV-6 | Web-tool input caps: `query` <= 2,048 bytes, `url` <= 8,192 bytes; over-limit inputs become error tool results with no outbound call. | **Implemented (P0-20) and live (P2-03).** The live loop re-checks nothing new: the executor entry still rejects before key lookup and transport (P2-06 e2e pins a mid-turn > 2 KiB query producing `web_search query exceeds 2048-byte limit` with zero outbound HTTP). |
 
 ## Safety scanner: advisory only, hardened by default
@@ -180,7 +181,7 @@ failed turn.
 
 ## Secret handling
 
-At P1 configuration is loaded and secrets are resolved at boot or reload, so
+Configuration is loaded and secrets are resolved at boot or reload, so
 the scrubber and the limits below are live:
 
 - **Config secrets (P1-01).** `api_key`, `brave_api_key`, `firecrawl_api_key`,
@@ -205,15 +206,97 @@ the scrubber and the limits below are live:
   User-Agent version token are single-line-escaped before entering logs or the
   inspector. Wire acceptance stays lenient; the upstream request keeps the
   original value.
-- **Admin presentation (P3).** Secrets render only as `set`/`unset`,
-  `env:VAR`, or `cmd:...`; the dashboard redacts all `[request.headers]` values
+- **Admin presentation (P3-05/P3-07, D15).** Secrets render only as `set (env:VAR)`,
+  `set (cmd)`, `set (inline)`, or `unset`; the dashboard redacts all `[request.headers]` values
   to a name plus set/unset, including values that look like templates. Edited
-  or new inline secrets are rejected by the config editor in favor of
-  env/cmd references.
+  or new inline secrets are rejected by the config editor with
+  `secrets must be configured as env or cmd references` in favor of
+  env/cmd references. Pinned by `internal/admin/dashboard_test.go` and
+  `internal/admin/configeditor_test.go`.
 - **Login protection (DEV-3, P3-03/P3-04).** `POST /login` bodies are capped at
   4 KiB before any Argon2id work. A per-(IP, username) failure limit, a per-IP
-  aggregate limit, and a process-wide concurrent-verification cap are part of
-  P3.
+  aggregate limit, and a process-wide concurrent-verification cap are live;
+  see Admin authentication below. Pinned by `internal/admin/guard_test.go`
+  and `internal/admin/app_test.go`.
+
+## Admin authentication (P3-03/P3-04, D9/D19)
+
+- Password hashing: Argon2id with `t=1`, `m=65536` (64 MiB), `p=4`,
+  32-byte key, stored in PHC form
+  `$argon2id$v=19$m=65536,t=1,p=4$<salt>$<hash>`. Verification is
+  parameter-agile and constant-time over the derived key. Pinned by
+  `internal/admin/auth.go` and `internal/admin/auth_test.go`.
+- Sessions: 256-bit random token, SHA-256 hash at rest, sliding TTL from
+  `admin.session_ttl_hours` (default 168 h). Cookies `goatuin_session`
+  (`HttpOnly`) and `goatuin_csrf` with `Path=/`, `SameSite=Lax`, and
+  `Secure` under TLS or configured `SecureCookies`. Login rotates the
+  token; `POST /logout` deletes the row. A wrong password and an unknown
+  username both render `Invalid username or password.`. Pinned by
+  `internal/admin/sessions.go`, `internal/admin/sessions_test.go`, and
+  `internal/admin/app_test.go`.
+- CSRF: double-submit `goatuin_csrf` cookie plus hidden form field on every
+  non-GET admin route, login and logout included; missing or mismatched
+  pair is 403. Pinned by `internal/admin/csrf.go`,
+  `internal/admin/csrf_test.go`, and `internal/admin/app_test.go`.
+- Login DoS guards (D19; all checked before any Argon2id work; rate state
+  keys on client IP plus username): 5 failed attempts per (IP, username)
+  per 15-minute window then 429 with `Retry-After`; 20 login POSTs per
+  minute per IP then 429 with `Retry-After`; at most 2 concurrent Argon2id
+  verifications process-wide then 503 with `Retry-After: 2`. `POST /login`
+  bodies are capped at 4 KiB (DEV-3): oversize is 413 with zero derivation.
+  Pinned by `internal/admin/guard.go`, `internal/admin/guard_test.go`, and
+  `internal/admin/app_test.go`.
+
+## Config editor secret handling (P3-07, D15)
+
+The editor masks every inline secret as `«secret:N»` spans
+(`PlaceholderOpen` `«secret:`, `PlaceholderClose` `»`), restores untouched
+spans byte-exactly, and rejects an edited placeholder or any new inline
+secret with `secrets must be configured as env or cmd references`.
+A non-template `[request.headers]` value that looks like a literal
+credential draws a warning naming `request.headers.<name>` (never an
+error); heuristic hits join the shared DEV-4 scrub set. Saves are atomic
+(temp file plus `fsync` plus `rename`) and bounded to
+`The configuration text is limited to 1 MiB.` within the 2 MiB admin cap.
+Pinned by `internal/config/mask.go`, `internal/config/mask_test.go`, and
+`internal/admin/configeditor_test.go`.
+
+## Inspector storage (P3-06, DEV-4/DEV-5)
+
+Inspector rows store DEV-4-redacted payloads truncated to
+`max_payload_bytes` (default 4096), or metadata only when
+`inspector.content` is `off` (zero payload bytes). Client identifiers are
+stored DEV-5-sanitized (single-line-escaped; originals never persisted).
+The `route` label is `POST /api/cli/chat` for CLI turns and `playground`
+for playground turns. The persistence leg runs through a bounded
+1024-slot drop-oldest queue; every drop increments
+`goatuin_inspector_dropped_total` and depth is published as
+`goatuin_inspector_queue_depth`. Pinned by
+`internal/store/recorder_test.go`, `internal/admin/requests_test.go`,
+`internal/httpapi/server_test.go`, and
+`internal/admin/playground_test.go`.
+
+## Playground admin-trust residual (P3-09, D24)
+
+The playground offers the full catalog model picker with no per-model
+allowlist. A compromised admin session can therefore drive upstream spend
+on any catalog model. This is an accepted admin-trust residual (D24),
+stated here and in `docs/ADMIN.md`. Pinned by
+`internal/admin/playground_test.go` (no client capabilities declared;
+operator server-side web tools stay advertised).
+
+## SQLite file permissions
+
+The SQLite file named by `db_path` holds Argon2id password hashes,
+session-token hashes, request/turn payloads, usage events, and playground
+conversations. goatuin creates the file with the process umask and applies
+no `chmod` itself; the operator must restrict it (for example `chmod 0600`
+and a directory readable only by the service user) and keep backups with
+the same restriction. Empty `db_path` runs `NoopStore` (CLI-only mode):
+every admin page renders `Store not configured` with
+`The admin interface is disabled: this deployment has no database. Set db_path in the configuration and restart.`
+Pinned by `internal/admin/app.go` (`renderStoreNotConfigured`) and
+`internal/admin/app_test.go`.
 
 ## Upstream errors and redaction
 
@@ -253,16 +336,16 @@ policy; see blueprint OQ-2 and the amended D5.
 | Concise prompt operator key and controller wiring | **Implemented** | P1-01, P1-05 |
 | `/v1/responses` adapter (request conversion + stream parsing) | **Implemented** | P2-01, P2-02 |
 | Web-tool registration and executors | **Implemented and live** (registration since P1-02; executors P0-20; live HTTP transport P2-03) | P1-02, P2-03 |
-| `/metrics` | **Implemented (deny by default; allow-checker lands with P3 admin sessions)** | P2-05 |
-| SQLite store, schema, retention | Not implemented | P3-01, P3-02 |
-| Admin auth, dashboard, inspector, config editor, playground, usage charts | Not implemented (inspector payload capture is emitted) | P3-03 to P3-10 |
+| `/metrics` | **Implemented (admin-session-gated; P3 sessions supply the allow-checker)** | P2-05 |
+| SQLite store, schema, retention | **Implemented** | P3-01, P3-02 |
+| Admin auth, dashboard, inspector, config editor, playground, usage charts | **Implemented** | P3-03 to P3-10 |
 | Packaging, compose, images, release binaries | Not implemented | P4-01 to P4-03 |
 
-The P2 server is live: the binary boots from `-config`, loads and validates the
+The P3 server is live: the binary boots from `-config`, loads and validates the
 TOML file, serves the CLI routes with the configured bearer token, drives turns
 through either upstream adapter, executes live web tools, replays all recorded
-fixtures, exposes `/metrics` (locked until P3 admin sessions arrive), and emits
-structured logs. The admin surface and database are not implemented yet.
+fixtures, exposes `/metrics` (admin-session-gated), persists to SQLite with
+retention, and serves the admin surface with structured logs.
 
 ## Operational limits (live, P1)
 
@@ -370,7 +453,6 @@ In scope for the P0 review and this document:
 
 Out of scope, deferred to later phases or separate work:
 
-- The admin surface, sessions, CSRF, and SQLite (P3).
 - Deployment hardening: TLS termination, container runtime hardening, OS
   hardening, and network policy (P4 and the operator).
 - Differential testing against the original server, capture from it, or live

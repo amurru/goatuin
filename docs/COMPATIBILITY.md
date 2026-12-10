@@ -1,11 +1,13 @@
 # Compatibility and parity provability
 
-Status: **P2 live (2026-12-06).** This page states what goatuin claims, how
+Status: **P3 live.** This page states what goatuin claims, how
 each claim is proven, and where it deliberately differs. It covers the live
 server (P1-03..P1-11: routes, controller, driver, keepalives, retries,
 health probes, e2e suite) plus P2 engine completion (P2-01..P2-07:
 Responses adapter, live web tools, fixture replay, multiturn and robustness
-e2e, `/metrics`). The admin surface and packaging are later phases and are
+e2e, `/metrics`) plus P3 admin and persistence (P3-01..P3-10: SQLite store,
+admin auth, dashboard, inspector, config editor, playground, usage).
+Packaging is the remaining later phase and is
 labeled as such.
 
 ## Pinned reference and supported wire protocol
@@ -172,9 +174,9 @@ hostile-stream behavior (malformed frames, EOF-before-done,
 |---|---|---|
 | DEV-1 safety scanner | Detection fires on the dangerous construct; the tier-one keyword gate is gone. `chmod -R 777 /`, `curl ... \| sh`, `wget ... \| bash`, and fork bombs are Unsafe and escalate to high danger. No weakening opt-out. | Implemented, P0-06. |
 | DEV-2 endpoint policy | Config-time rejection of per-model base URLs resolving to link-local or cloud-metadata addresses, plus the dial-time guard (fail closed, no redirects, no proxies). Loopback and RFC1918 stay allowed. | Implemented in validation (P0-18), boot-error surfacing (P1-01), and the dial-time guard (P1-12, ADR 0009). |
-| DEV-3 login cap | Admin `POST /login` bodies are capped at 4 KiB. | Planned, P3-03/P3-04. |
-| DEV-4 credential scrubbing | One scrubber across logs, inspector, dashboard, and the config-editor warning feed. | Partially implemented: the shared scrubber and its slog wiring are live (P1-09); the dashboard, inspector, and config-editor legs are P3-05/P3-06/P3-07. |
-| DEV-5 identifier sanitization | Client-supplied identifiers are single-line-escaped before logs or inspection; wire acceptance is unchanged. | Implemented for the live path (P1-03 scope capture, P1-09 logging); the inspector leg is P3-02. |
+| DEV-3 login cap | Admin `POST /login` bodies are capped at 4 KiB. | Implemented, P3-03/P3-04. |
+| DEV-4 credential scrubbing | One scrubber across logs, inspector, dashboard, and the config-editor warning feed. | Implemented: the shared scrubber and its slog wiring are live (P1-09); the dashboard, inspector, and config-editor legs are live (P3-05/P3-06/P3-07). |
+| DEV-5 identifier sanitization | Client-supplied identifiers are single-line-escaped before logs or inspection; wire acceptance is unchanged. | Implemented for the live path (P1-03 scope capture, P1-09 logging) and the inspector (P3-02). |
 | DEV-6 web-tool caps | `query` > 2,048 bytes returns `web_search query exceeds 2048-byte limit`; `url` > 8,192 bytes returns `web_scrape url exceeds 8192-byte limit`. Checked before key lookup and transport; no outbound call on breach. | **Implemented, P0-20.** |
 | Concise prompt flag | Top-level operator key `prompt_fn`; default off. When on, a client asking for concise receives concise prompt bytes. | Implemented, P1-01 (key) + P1-05 (controller restore). |
 | Stale fixture descriptions | `read_file`, `edit_file`, and `atuin_output` in the captures predate v0.4.0. Tests substitute exactly those three source descriptions before byte comparison. | Documented and pinned, P0-10/P0-21. |
@@ -190,6 +192,10 @@ hostile-stream behavior (malformed frames, EOF-before-done,
 | Responses `response.incomplete` | Truncated success: arrived deltas are kept and the event's usage reported when present; a bare incomplete maps to completed-with-empty (loop EmptyResponse retry applies) plus a warning log. | Implemented, P2-02; hand-made decision, not ported behavior. |
 
 ### Low-risk implementation differences
+
+The admin surface (dashboard, inspector, config editor, playground, usage)
+is a goatuin addition with no reference counterpart: it is not parity, and
+carries no parity-provability label.
 
 - **Token estimation of exotic number literals.** The Go estimator preserves a
   tool input's numeric literal spelling (`1.50` stays five characters); the
@@ -245,7 +251,7 @@ downward.
 ## Versioning
 
 The project follows SemVer. Config files carry an optional `schema_version`
-(implemented, P1-01); database migrations are forward-only and versioned (planned,
-P3). A change that alters the wire contract, prompt bytes, tool bytes, or a
+(implemented, P1-01); database migrations are forward-only and versioned (implemented,
+P3-01/P3-02). A change that alters the wire contract, prompt bytes, tool bytes, or a
 documented divergence updates this page and adds a changelog entry. See
 `docs/adr/0006-wire-contract-parity-stance.md` for the decision boundary.

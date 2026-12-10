@@ -36,13 +36,17 @@ type MetricsOptions struct {
 	Registry *observability.Metrics
 	// Auth gates the endpoint on an authenticated admin session.
 	Auth AuthChecker
+	// LoginPath is where unauthenticated scrapes are redirected. Empty
+	// selects /admin/login (the default admin prefix).
+	LoginPath string
 }
 
 // MetricsHandler serves GET /metrics. It is immutable after construction and
 // therefore safe for concurrent scrapes.
 type MetricsHandler struct {
-	registry *observability.Metrics
-	auth     AuthChecker
+	registry  *observability.Metrics
+	auth      AuthChecker
+	loginPath string
 }
 
 // NewMetricsHandler builds the exposition handler. A nil registry gets an empty
@@ -52,14 +56,18 @@ func NewMetricsHandler(options MetricsOptions) *MetricsHandler {
 	if registry == nil {
 		registry = observability.NewMetrics(observability.MetricsOptions{})
 	}
-	return &MetricsHandler{registry: registry, auth: options.Auth}
+	loginPath := options.LoginPath
+	if loginPath == "" {
+		loginPath = adminLoginPath
+	}
+	return &MetricsHandler{registry: registry, auth: options.Auth, loginPath: loginPath}
 }
 
 // ServeMetrics serves the registry text. Unauthenticated requests are redirected
 // to admin login with 302; there is no open mode and no 401 (blueprint 3.9).
 func (handler *MetricsHandler) ServeMetrics(writer http.ResponseWriter, request *http.Request) {
 	if handler.auth == nil || !handler.auth(request) {
-		http.Redirect(writer, request, adminLoginPath, http.StatusFound)
+		http.Redirect(writer, request, handler.loginPath, http.StatusFound)
 		return
 	}
 

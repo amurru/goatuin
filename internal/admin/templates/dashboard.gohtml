@@ -1,0 +1,115 @@
+{{define "dashboard"}}{{template "head" .}}
+<h1>Dashboard</h1>
+<p>Signed in as <strong>{{.Username}}</strong>.</p>
+
+{{with .Dashboard}}
+{{if .RestartRequired}}
+<div class="card restart">
+  <strong>Restart required:</strong> the running process kept the old value of
+  {{range $index, $key := .RestartRequired}}{{if $index}}, {{end}}<code>{{$key}}</code>{{end}}.
+  Restart goatuin to apply the configured change.
+</div>
+{{end}}
+
+<h2>Build</h2>
+<dl>
+  <dt>Version</dt><dd>{{$.Version}}</dd>
+  <dt>Go</dt><dd>{{.GoVersion}}</dd>
+  <dt>Platform</dt><dd>{{.Platform}}</dd>
+  <dt>Revision</dt><dd>{{.Revision}}</dd>
+  <dt>Uptime</dt><dd>{{.Uptime}}</dd>
+</dl>
+
+<h2>Active configuration</h2>
+<dl>
+  <dt>Source path</dt><dd>{{if .ConfigPath}}{{.ConfigPath}}{{else}}(not available){{end}}</dd>
+  <dt>Loaded at</dt><dd>{{timefmt .ConfigLoadedAt}}</dd>
+  <dt>Upstream endpoint</dt><dd>{{if .Endpoint}}{{.Endpoint}}{{else}}(not available){{end}}</dd>
+  <dt>Admin prefix</dt><dd>{{.AdminPrefix}}</dd>
+  <dt>Port</dt><dd>{{.Port}}</dd>
+  <dt>Default model</dt><dd>{{if .DefaultModel}}{{.DefaultModel}}{{else}}-{{end}}</dd>
+  <dt>Database</dt><dd>{{if .DBPath}}{{.DBPath}}{{else}}(not configured){{end}}</dd>
+</dl>
+
+<h2>Secrets</h2>
+<p class="muted">Only where a secret comes from is shown; values never are.</p>
+<table>
+  <thead><tr><th>Secret</th><th>State</th></tr></thead>
+  <tbody>
+  {{range .Secrets}}
+    <tr><td><code>{{.Name}}</code></td><td>{{.State}}</td></tr>
+  {{end}}
+  </tbody>
+</table>
+
+<h2>Request headers</h2>
+<p class="muted">Header values are never rendered; each header is only classified.</p>
+{{if .Headers}}
+<table>
+  <thead><tr><th>Header</th><th>Value</th></tr></thead>
+  <tbody>
+  {{range .Headers}}
+    <tr><td><code>{{.Name}}</code></td><td>{{.State}}</td></tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p class="muted">No [request.headers] configured; the adapter default applies.</p>
+{{end}}
+
+<h2>Models</h2>
+{{if .Models}}
+<table>
+  <thead><tr><th>Alias</th><th>Name</th><th>Protocol</th><th>Base URL</th><th>Key</th><th>Reachability</th><th>Headers</th></tr></thead>
+  <tbody>
+  {{range .Models}}
+    <tr data-model="{{.Alias}}">
+      <td><code>{{.Alias}}</code></td>
+      <td>{{.DisplayName}}</td>
+      <td>{{.Protocol}}</td>
+      <td>{{.Endpoint}}</td>
+      <td>{{.KeyState}}</td>
+      <td class="reachability {{.Reachability}}">{{.Reachability}}</td>
+      <td>
+        {{if .Headers}}
+        <details><summary>{{len .Headers}} header(s)</summary>
+          <ul>{{range .Headers}}<li><code>{{.Name}}</code>: {{.State}}</li>{{end}}</ul>
+        </details>
+        {{else}}-{{end}}
+      </td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p class="muted">No model catalog available.</p>
+{{end}}
+
+<h2>Today</h2>
+<dl>
+  <dt>Requests today</dt><dd data-count="requests-today">{{.RequestsToday}}</dd>
+  <dt>Failures today</dt><dd data-count="failures-today">{{.FailuresToday}}</dd>
+  <dt>Playground conversations</dt><dd>{{$.ConversationCount}}</dd>
+</dl>
+{{end}}
+
+<h2>Recent requests</h2>
+{{if .Requests}}
+<table>
+  <thead><tr><th>ID</th><th>Model</th><th>Outcome</th><th>Started</th><th>Duration</th></tr></thead>
+  <tbody>
+  {{range .Requests}}
+    <tr>
+      <td><a href="{{$.Prefix}}/requests/{{.ID}}">{{.ID}}</a></td>
+      <td>{{.ModelAlias}}</td>
+      <td>{{.Outcome}}{{if .ErrorCode}} ({{.ErrorCode}}){{end}}</td>
+      <td>{{timefmt .StartedAt}}</td>
+      <td>{{.DurationMs}} ms</td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p>No requests recorded yet.</p>
+{{end}}
+{{template "foot" .}}{{end}}

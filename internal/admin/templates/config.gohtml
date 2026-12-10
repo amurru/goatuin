@@ -1,0 +1,27 @@
+{{define "config"}}{{template "head" .}}
+<h1>Configuration</h1>
+{{if .Message}}<p class="notice">{{.Message}}</p>{{end}}
+{{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+{{if .ConfigWarnings}}
+<div class="card">
+  <strong>Warnings</strong>
+  <ul>
+  {{range .ConfigWarnings}}<li><code>{{.}}</code> carries a literal credential; the value is redacted from logs, the inspector, and this dashboard. Prefer a <code>{{"{{api_key}}"}}</code> template or a <code>{ env = ... }</code> reference.</li>{{end}}
+  </ul>
+</div>
+{{end}}
+<dl>
+  <dt>Source</dt><dd>{{if .ConfigPath}}{{.ConfigPath}}{{else}}(not available){{end}}</dd>
+  <dt>Configured models</dt><dd>{{.ModelCount}}</dd>
+  <dt>Session TTL</dt><dd>{{.SessionTTLHours}} h</dd>
+</dl>
+<form method="post" action="{{.Prefix}}/config">
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <input type="hidden" name="fingerprint" value="{{.ConfigFingerprint}}">
+  <label>Configuration text (TOML)
+    <textarea name="config" rows="24" cols="100">{{.ConfigText}}</textarea>
+  </label>
+  <button type="submit">Save</button>
+</form>
+<p class="muted">Inline secret values are masked as <code>&laquo;secret:N&raquo;</code>. Replace a placeholder with <code>{ env = "VAR" }</code> or <code>{ cmd = { run = ... } }</code> to change how it resolves; editing it to a literal is rejected. Comments, unknown keys, and ordering are preserved byte-for-byte on save.</p>
+{{template "foot" .}}{{end}}

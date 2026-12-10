@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"time"
+	"unicode/utf8"
 
 	"github.com/amurru/goatuin/internal/domain/prompt"
 	"github.com/amurru/goatuin/internal/observability"
@@ -34,6 +35,16 @@ type Scope struct {
 	// Params is the decoded JSON request body for the chat route. It may hold
 	// any top-level JSON type; P1-05 rejects non-object shapes.
 	Params any
+	// RequestPayload is the raw chat request body captured for the inspector,
+	// bounded strictly to inspector.max_payload_bytes. It is empty when
+	// inspector.content is "off" (or no body was decoded). It is NOT
+	// redacted here: the inspector recorder applies the shared DEV-4
+	// scrubber before the payload is stored anywhere.
+	RequestPayload string
+	// Route labels the surface that produced the turn for the inspector
+	// ("POST /api/cli/chat" for the CLI, "playground" for the admin
+	// playground). Empty for direct handler calls in tests.
+	Route string
 	// Logger is the request-scoped logger. It carries trace_id, route, and the
 	// User-Agent version; the controller derives a per-turn child with the
 	// resolved session and model fields before handing the turn to the driver.
@@ -129,11 +140,11 @@ func newStatusWriter(writer http.ResponseWriter) (http.ResponseWriter, *statusWr
 // still renders the fixed 500 JSON body. Once a handler has written, recovery
 // writes nothing: corrupting a partial SSE stream or JSON body is worse than a
 // truncated response.
-func requestMiddleware(next http.Handler, source SnapshotSource, logger *observability.Logger, now func() time.Time) http.Handler {
+func requestMiddleware(next http.Handler, source SnapshotSource, logger *observability.Logger, now func() time.Time, adminPrefix string) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		captureWriter, capture := newStatusWriter(writer)
 		started := now()
-		route := routeLabel(request)
+		route := routeLabel(request, adminPrefix)
 		active := logger
 
 		defer func() {
@@ -150,6 +161,7 @@ func requestMiddleware(next http.Handler, source SnapshotSource, logger *observa
 		}()
 
 		scope := newScope(source, started, request)
+		scope.Route = route
 		active = logger.WithRequest(observability.RequestFields{
 			TraceID:       scope.TraceID,
 			Route:         route,
@@ -174,6 +186,11 @@ func clientVersionValue(version *string) string {
 // into the request scope. The Content-Length is checked before any read; a
 // chunked or lying body is capped by http.MaxBytesReader while the decoder
 // reads. Oversized bodies and malformed JSON both map to 400 invalid_request.
+//
+// While decoding, the raw body is tee'd into a capture bounded to
+// inspector.max_payload_bytes when inspector.content is "full" - the body is
+// read here anyway, and the CLI conversation can be many megabytes. The
+// captured prefix becomes Scope.RequestPayload for the inspector recorder.
 func decodeRequestBody(writer http.ResponseWriter, request *http.Request, limit int64, scope *Scope) bool {
 	if request.ContentLength > limit {
 		writeJSONError(writer, http.StatusBadRequest, "invalid_request", "Request body too large")
@@ -185,7 +202,14 @@ func decodeRequestBody(writer http.ResponseWriter, request *http.Request, limit 
 		_ = body.Close()
 	}()
 
-	decoder := json.NewDecoder(body)
+	var source io.Reader = body
+	var capture *payloadCapture
+	if max := requestPayloadLimit(scope); max > 0 {
+		capture = &payloadCapture{limit: max}
+		source = io.TeeReader(body, capture)
+	}
+
+	decoder := json.NewDecoder(source)
 	decoder.UseNumber()
 
 	var params any
@@ -211,7 +235,68 @@ func decodeRequestBody(writer http.ResponseWriter, request *http.Request, limit 
 	}
 
 	scope.Params = params
+	if capture != nil {
+		scope.RequestPayload = capture.String()
+	}
 	return true
+}
+
+// defaultRequestPayloadBytes backs inspector.max_payload_bytes when the
+// captured config leaves it unset (the config loader normally fills 4096).
+const defaultRequestPayloadBytes = 4096
+
+// requestPayloadLimit returns the request-payload capture bound, or 0 when
+// capture is off. Only inspector.content = "full" stores payload bytes.
+func requestPayloadLimit(scope *Scope) int {
+	if scope == nil || scope.Config == nil || scope.Config.Inspector.Content != "full" {
+		return 0
+	}
+	if max := scope.Config.Inspector.MaxPayloadBytes; max > 0 {
+		return max
+	}
+	return defaultRequestPayloadBytes
+}
+
+// payloadCapture is the bounded tee behind the inspector's request_payload: it
+// keeps at most limit bytes and remembers that more arrived, so a huge body
+// can never grow memory beyond the configured bound.
+type payloadCapture struct {
+	buf       []byte
+	limit     int
+	truncated bool
+}
+
+// Write implements io.Writer. It always reports the full write so the JSON
+// decoder is unaffected by the capture bound.
+func (capture *payloadCapture) Write(data []byte) (int, error) {
+	if room := capture.limit - len(capture.buf); room > 0 {
+		if len(data) > room {
+			capture.buf = append(capture.buf, data[:room]...)
+			capture.truncated = true
+		} else {
+			capture.buf = append(capture.buf, data...)
+		}
+	} else if len(data) > 0 {
+		capture.truncated = true
+	}
+	return len(data), nil
+}
+
+// String returns the captured prefix, cut on a UTF-8 boundary and marked when
+// the body exceeded the bound. The result never exceeds the bound.
+func (capture *payloadCapture) String() string {
+	if !capture.truncated {
+		return string(capture.buf)
+	}
+	const marker = "...(truncated)"
+	cut := capture.limit - len(marker)
+	if cut < 0 {
+		return marker[:capture.limit]
+	}
+	for cut > 0 && !utf8.RuneStart(capture.buf[cut]) {
+		cut--
+	}
+	return string(capture.buf[:cut]) + marker
 }
 
 func isBodyTooLarge(err error) bool {

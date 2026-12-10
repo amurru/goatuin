@@ -2,12 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/amurru/goatuin/internal/store"
 )
 
 func TestRunWithoutConfigPrintsUsageAndExitsTwo(t *testing.T) {
@@ -281,4 +285,60 @@ func firstByteDiff(got, want string) string {
 		return value[start:end]
 	}
 	return "at byte " + strconv.Itoa(index) + "\n got: " + window(got) + "\nwant: " + window(want)
+}
+
+// TestOpenStoreWithoutDBPathIsNoop covers the CLI-only boot mode: no db_path
+// means NoopStore, the server still serves CLI routes, and only the admin
+// surface is disabled.
+func TestOpenStoreWithoutDBPathIsNoop(t *testing.T) {
+	st, err := openStore("", nil)
+	if err != nil {
+		t.Fatalf("openStore(\"\") = %v", err)
+	}
+	defer st.Close()
+
+	if _, ok := st.(store.NoopStore); !ok {
+		t.Fatalf("openStore(\"\") = %T, want store.NoopStore", st)
+	}
+	if _, err := st.UserByUsername(context.Background(), "admin"); !errors.Is(err, store.ErrNotConfigured) {
+		t.Fatalf("NoopStore.UserByUsername = %v, want ErrNotConfigured", err)
+	}
+}
+
+// TestOpenStoreWithDBPathMigratesAndReopens covers the db-backed boot: the
+// store opens and migrates, persists, and a second boot is a no-op that sees
+// the first boot's data.
+func TestOpenStoreWithDBPathMigratesAndReopens(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "goatuin.db")
+	ctx := context.Background()
+
+	st, err := openStore(path, nil)
+	if err != nil {
+		t.Fatalf("first openStore = %v", err)
+	}
+	id, err := st.InsertRequest(ctx, store.RequestRecord{
+		TraceID: "trace", SessionID: "session", StartedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("InsertRequest: %v", err)
+	}
+	if id == 0 {
+		t.Fatal("InsertRequest returned ID 0")
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	again, err := openStore(path, nil)
+	if err != nil {
+		t.Fatalf("second openStore = %v", err)
+	}
+	defer again.Close()
+	detail, err := again.GetRequest(ctx, id)
+	if err != nil {
+		t.Fatalf("GetRequest after reopen: %v", err)
+	}
+	if detail.TraceID != "trace" {
+		t.Fatalf("reopened request trace = %q, want trace", detail.TraceID)
+	}
 }

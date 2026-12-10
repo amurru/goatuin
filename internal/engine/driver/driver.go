@@ -232,20 +232,24 @@ func (d *Driver) Run(ctx context.Context, in Context, sink EventSink) Outcome {
 	if in.AttemptLog != nil {
 		attemptLog = in.AttemptLog
 	}
+	// Per-turn cadence: the controller resolves keepalive_seconds from the
+	// captured config, so a reload takes effect on the next turn (D22).
+	keepaliveEvery := d.keepaliveCadence(in)
 
 	runner := &turnRunner{
-		driver:        d,
-		in:            in,
-		sink:          sink,
-		recorder:      recorder,
-		observer:      observer,
-		usageProvider: usageProvider,
-		attemptLog:    attemptLog,
-		ctx:           ctx,
-		ctxDone:       ctx.Done(),
-		root:          context.WithoutCancel(ctx),
-		started:       d.now(),
-		keepalive:     d.newKeepalive(sink),
+		driver:         d,
+		in:             in,
+		sink:           sink,
+		recorder:       recorder,
+		observer:       observer,
+		usageProvider:  usageProvider,
+		attemptLog:     attemptLog,
+		ctx:            ctx,
+		ctxDone:        ctx.Done(),
+		root:           context.WithoutCancel(ctx),
+		started:        d.now(),
+		keepaliveEvery: keepaliveEvery,
+		keepalive:      d.newKeepaliveFor(sink, keepaliveEvery),
 	}
 	defer runner.cleanup()
 
@@ -295,6 +299,9 @@ type turnRunner struct {
 	watchdog  *time.Timer
 	keepTimer *time.Timer
 	keepalive *Keepalive
+	// keepaliveEvery is this turn's resolved cadence (Context override or the
+	// Driver default); zero disables the policy.
+	keepaliveEvery time.Duration
 
 	callStart     time.Time
 	callIteration int
@@ -461,7 +468,7 @@ func (r *turnRunner) await(state loop.State) (loop.State, loop.Dispatch) {
 				r.driver.keepaliveWrite()
 			}
 			if r.keepTimer != nil {
-				r.keepTimer.Reset(r.driver.keepaliveInterval)
+				r.keepTimer.Reset(r.keepaliveEvery)
 			}
 
 		case <-r.ctxDone:
@@ -953,29 +960,40 @@ func (r *turnRunner) resetWatchdog() {
 }
 
 func (r *turnRunner) ensureKeepalive() {
-	if r.driver.keepaliveInterval <= 0 {
+	if r.keepaliveEvery <= 0 {
 		return
 	}
 	if r.keepalive == nil && r.driver.keepaliveWrite == nil {
 		return
 	}
 	if r.keepTimer == nil {
-		r.keepTimer = time.NewTimer(r.driver.keepaliveInterval)
+		r.keepTimer = time.NewTimer(r.keepaliveEvery)
 	}
 }
 
-// newKeepalive selects the per-turn policy. An explicit write hook wins (the
-// P1-06 test seam); otherwise a sink that can emit comments gets the
-// production policy. A bare sink simply receives no keepalives.
-func (d *Driver) newKeepalive(sink EventSink) *Keepalive {
-	if d.keepaliveInterval <= 0 || d.keepaliveWrite != nil {
+// newKeepaliveFor selects the per-turn policy at the resolved cadence. An
+// explicit write hook wins (the P1-06 test seam); otherwise a sink that can
+// emit comments gets the production policy. A bare sink simply receives no
+// keepalives.
+func (d *Driver) newKeepaliveFor(sink EventSink, interval time.Duration) *Keepalive {
+	if interval <= 0 || d.keepaliveWrite != nil {
 		return nil
 	}
 	keepaliveSink, ok := sink.(KeepaliveSink)
 	if !ok {
 		return nil
 	}
-	return NewKeepalive(d.keepaliveInterval, keepaliveSink, d.now)
+	return NewKeepalive(interval, keepaliveSink, d.now)
+}
+
+// keepaliveCadence resolves this turn's keepalive interval: the captured
+// config's keepalive_seconds when the controller supplied one, else the
+// Driver-level default. Zero disables the policy either way.
+func (d *Driver) keepaliveCadence(in Context) time.Duration {
+	if in.KeepaliveSeconds > 0 {
+		return time.Duration(in.KeepaliveSeconds) * time.Second
+	}
+	return d.keepaliveInterval
 }
 
 func (r *turnRunner) cancelEffect() {

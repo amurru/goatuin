@@ -359,6 +359,9 @@ func TestScopeValues(t *testing.T) {
 	if !got.StartedAt.Equal(fixedNow()) {
 		t.Fatalf("StartedAt = %v, want %v", got.StartedAt, fixedNow())
 	}
+	if got.Route != "POST "+RouteChat {
+		t.Fatalf("Route = %q, want %q", got.Route, "POST "+RouteChat)
+	}
 
 	params, ok := got.Params.(map[string]any)
 	if !ok {

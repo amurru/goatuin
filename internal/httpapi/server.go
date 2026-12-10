@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -125,19 +126,28 @@ type Options struct {
 	// registry still mounts the endpoint with empty families.
 	Metrics *observability.Metrics
 	// MetricsAuth gates /metrics on an authenticated admin session. Nil denies
-	// every request: admin sessions do not exist until P3 (blueprint 3.9).
+	// every request (blueprint 3.9).
 	MetricsAuth AuthChecker
+	// Admin is the prefix-mounted admin application (P3-04). Nil leaves the
+	// admin surface unmounted and the CLI 404 catch-all in place.
+	Admin http.Handler
+	// AdminPrefix is the admin mount prefix (already normalized by
+	// admin.NormalizePrefix; "" mounts at the root). Ignored when Admin is nil.
+	AdminPrefix string
 }
 
 // Server is the CLI HTTP surface: routing, auth, request scope, body handling,
 // logging, and panic recovery. It owns no listener or http.Server; boot wiring
 // constructs those around Handler.
 type Server struct {
-	mux     *http.ServeMux
-	handler http.Handler
-	chat    ChatHandler
-	models  ModelsHandler
-	metrics *MetricsHandler
+	mux         *http.ServeMux
+	handler     http.Handler
+	source      SnapshotSource
+	chat        ChatHandler
+	models      ModelsHandler
+	metrics     *MetricsHandler
+	admin       http.Handler
+	adminPrefix string
 }
 
 // New builds the server shell. Invalid wiring is reported as an error rather
@@ -155,15 +165,49 @@ func New(options Options) (*Server, error) {
 		now = time.Now
 	}
 
+	adminPrefix := options.AdminPrefix
+	if adminPrefix == "/" {
+		adminPrefix = ""
+	}
+	if options.Admin != nil && adminPrefix != "" {
+		for _, reserved := range []string{"/api/cli", RouteChat, RouteModels, RouteHealthz, RouteReadyz, RouteMetrics} {
+			if adminPrefixConflicts(adminPrefix, reserved) {
+				return nil, fmt.Errorf("httpapi: admin prefix %q conflicts with a reserved route", adminPrefix)
+			}
+		}
+	}
+
+	loginPath := ""
+	if options.Admin != nil {
+		loginPath = adminPrefix + "/login"
+		if adminPrefix == "" {
+			loginPath = "/login"
+		}
+	}
+
 	server := &Server{
-		chat:    options.Chat,
-		models:  options.Models,
-		metrics: NewMetricsHandler(MetricsOptions{Registry: options.Metrics, Auth: options.MetricsAuth}),
+		source:      options.SnapshotSource,
+		chat:        options.Chat,
+		models:      options.Models,
+		metrics:     NewMetricsHandler(MetricsOptions{Registry: options.Metrics, Auth: options.MetricsAuth, LoginPath: loginPath}),
+		admin:       options.Admin,
+		adminPrefix: adminPrefix,
+	}
+
+	// The request log labels admin traffic as "admin" instead of folding it
+	// into the CLI's not_found bucket. A root-mounted admin owns every
+	// unmatched path, so it passes "/".
+	labelPrefix := ""
+	if options.Admin != nil {
+		labelPrefix = adminPrefix
+		if labelPrefix == "" {
+			labelPrefix = "/"
+		}
 	}
 
 	health := NewHealth(snapshotConfigSource{source: options.SnapshotSource}, options.Readiness...)
 	server.mux = server.newMux(health)
-	server.handler = requestMiddleware(http.HandlerFunc(server.dispatch), options.SnapshotSource, options.Logger, now)
+	server.handler = requestMiddleware(http.HandlerFunc(server.dispatch), options.SnapshotSource, options.Logger, now, labelPrefix)
 	return server, nil
 }
 
@@ -197,8 +241,19 @@ func (server *Server) newMux(health *Health) *http.ServeMux {
 	mux.HandleFunc(RouteHealthz, notFound)
 	mux.HandleFunc(RouteReadyz, notFound)
 
-	// Catch-all: unknown paths and wrong methods with no closer fallback.
-	mux.HandleFunc("/", notFound)
+	// Admin is the separate UI surface (P3-04): mounted at its own prefix,
+	// never behind the CLI bearer auth. It owns the catch-all only when the
+	// operator mounted it at the root; otherwise the CLI 404 stays.
+	if server.admin != nil && server.adminPrefix == "" {
+		mux.Handle("/", server.admin)
+	} else {
+		// Catch-all: unknown paths and wrong methods with no closer fallback.
+		mux.HandleFunc("/", notFound)
+	}
+	if server.admin != nil && server.adminPrefix != "" {
+		mux.Handle(server.adminPrefix+"/", server.admin)
+		mux.Handle(server.adminPrefix, server.admin)
+	}
 
 	return mux
 }
@@ -263,13 +318,30 @@ func bodyLimitBytes(cfg *config.Config) int64 {
 	return int64(megabytes) * 1024 * 1024
 }
 
+// adminPrefixConflicts reports whether mounting admin at prefix would overlap
+// a reserved route. Equality is a conflict, and so is overlap in either
+// direction: an ancestor of the route captures its namespace, and a descendant
+// of /api/cli sits behind the CLI bearer gate that dispatch applies before
+// routing (the admin surface must never require the CLI token).
+func adminPrefixConflicts(prefix, reserved string) bool {
+	return reserved == prefix ||
+		strings.HasPrefix(reserved, prefix+"/") ||
+		strings.HasPrefix(prefix, reserved+"/")
+}
+
 // routeLabel names the route for request logs. Unknown paths share one label
-// so a flood of scanner traffic does not explode log cardinality.
-func routeLabel(request *http.Request) string {
+// so a flood of scanner traffic does not explode log cardinality. adminPrefix
+// ("/" for a root mount, "" when admin is unmounted) labels admin traffic.
+func routeLabel(request *http.Request, adminPrefix string) string {
 	switch request.URL.Path {
 	case RouteChat, RouteModels, RouteHealthz, RouteReadyz, RouteMetrics:
 		return request.Method + " " + request.URL.Path
-	default:
-		return "not_found"
 	}
+	if adminPrefix != "" {
+		if adminPrefix == "/" || request.URL.Path == adminPrefix ||
+			strings.HasPrefix(request.URL.Path, adminPrefix+"/") {
+			return "admin"
+		}
+	}
+	return "not_found"
 }

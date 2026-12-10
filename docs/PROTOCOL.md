@@ -1,12 +1,14 @@
 # Wire Protocol
 
-Status: **P2 live (2026-12-06).** The server shell (`internal/httpapi`),
+Status: **P3 live.** The server shell (`internal/httpapi`),
 controller (`ServeChat`), goroutine driver, keepalive policy, retry policy,
 health probes, the end-to-end suite, the `/v1/responses` upstream adapter
 (P2-01/P2-02), live web-tool transport (P2-03), fixture replay integration
-(P2-04), `/metrics` (P2-05), and the multiturn/robustness e2e suites
+(P2-04), `/metrics` (P2-05, unlocked by P3 admin sessions), and the multiturn/robustness e2e suites
 (P2-06/P2-07) are implemented. Everything on this page is active behavior,
-pinned by tests. Remaining wire work: admin surface (P3).
+pinned by tests. P3 added no wire-visible change to the CLI contract; the
+admin surface lives under its own prefix and the inspector only labels
+stored rows.
 
 The protocol is the `atuin-ai-core` v0.4.0 standalone contract consumed by the
 `atuin-ai` client. See `docs/COMPATIBILITY.md` for the supported version and
@@ -21,7 +23,7 @@ the parity labels.
 | `GET` | `/healthz` | Liveness, unauthenticated | Live (P1-10) |
 | `GET` | `/readyz` | Readiness, unauthenticated | Live (P1-10) |
 | `GET` | `/metrics` | Prometheus exposition, admin-session-only | Live (P2-05) |
-| any | admin prefix (default `/admin`) | Management UI | P3 |
+| any | admin prefix (default `/admin`) | Management UI | Live (P3-04) |
 
 Route constants live in `internal/httpapi/server.go`
 (`RouteChat`, `RouteModels`, `RouteHealthz`, `RouteReadyz`, `RouteMetrics`).
@@ -42,7 +44,7 @@ Wrong verbs fall through to the fallback. Result, byte-exact:
 ```
 
 Status 404, `Content-Type: application/json`, no trailing newline, no `Allow`
-header. Unknown admin paths (P3) will render an admin-styled 404 page instead;
+header. Unknown admin paths render an admin-styled 404 page instead;
 the CLI JSON shape never leaks into admin and vice versa. See ADR 0010 for
 the boundary that keeps this mux the only routing surface.
 
@@ -695,7 +697,7 @@ Auth (3.9, OQ-2): admin session required, always — including when no
 `auth_token` is configured. The CLI bearer token does not unlock it. Nil
 (or false) checker denies by default: unauthenticated requests get 302 to
 `/admin/login` (never 401, never an open 200); P3 supplies the
-allow-checker. Wrong-method hits keep D4's 404 JSON via the method-less
+allow-checker via the admin session. Wrong-method hits keep D4's 404 JSON via the method-less
 fallback.
 
 Byte-exact anchors:
@@ -730,6 +732,23 @@ the series lines above; `TestMetricsMountedOnServerWithAllowChecker`;
 `TestMetricsEmptyRegistryHasAllFamilies`).
 See ADR 0012 for the deny-by-default seam.
 
+## Inspector route labels (P3, no wire change)
+
+P3 made no wire-visible change to the CLI contract: the chat route, the
+models route, the SSE event catalog, the error table, and the header
+reference above are unchanged. What P3 added is a stored `route` label on
+each inspector/request-log row identifying the producing surface:
+
+- `POST /api/cli/chat` for CLI turns.
+- `playground` for playground turns.
+
+The label is storage-only (migration
+`0003_request_log_route.sql`); it never appears on the wire. Pinned by
+`internal/httpapi/server_test.go`
+(`TestScopeValues`: `Route` equals
+`POST /api/cli/chat`) and `internal/admin/playground_test.go`
+(`Route` equals `playground`).
+
 ## Divergence notes
 
 
@@ -748,8 +767,7 @@ See ADR 0012 for the deny-by-default seam.
   `not_found` JSON, never 405.
 - **`/metrics` is admin-session-only** (P2-05, ADR 0012): unauthenticated
   scrapes get 302 to `/admin/login`; the CLI bearer token does not unlock
-  it. Until P3 the checker denies by default, so the route is mounted but
-  locked. Pinned by `TestMetricsHandlerDeniesUnauthenticated` and
+  it. P3 admin sessions supply the allow-checker. Pinned by `TestMetricsHandlerDeniesUnauthenticated` and
   `TestMetricsMountedOnServerDeniesByDefault`.
 - **Session-ID strictness**: a non-string `session_id` is a 400 decode error;
   the reference also rejects it (only the `DecodeError` wording differs).

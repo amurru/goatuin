@@ -615,9 +615,10 @@ func TestE2EKeepaliveDuringSilentUpstream(t *testing.T) {
 		}
 		e2eWriteCannedStream(t, writer)
 	})
-	stack := e2eStartStack(t, e2eConfigTOML(upstream.endpoint(), nil, e2eModels(5, 2)), nil,
-		driver.WithKeepalive(50*time.Millisecond, nil),
-	)
+	// The cadence comes from the request's captured config (keepalive_seconds
+	// = 1), i.e. the production path the reload also drives, not a driver
+	// option override.
+	stack := e2eStartStack(t, e2eConfigTOML(upstream.endpoint(), []string{"keepalive_seconds = 1"}, e2eModels(5, 2)), nil)
 
 	request, err := http.NewRequest(http.MethodPost, stack.server.URL+RouteChat, strings.NewReader(e2eChatBody))
 	if err != nil {

@@ -1,0 +1,7 @@
+{{define "error"}}{{template "head" .}}
+<section class="card narrow">
+  <h1>{{.Title}}</h1>
+  <p>{{.Message}}</p>
+  {{if .Authenticated}}<p><a href="{{.Prefix}}/">Back to the dashboard</a></p>{{end}}
+</section>
+{{template "foot" .}}{{end}}
