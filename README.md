@@ -154,6 +154,7 @@ These are deliberate, documented, and tested - not parity gaps:
 | Fault-isolated turn recorder seam (inspector-ready events) | ✅ shipped (P1-05, 3.11) |
 | `/v1/responses` protocol adapter | ✅ shipped (P2-01/P2-02, ADR 0011; documented-shape conformance) |
 | Live Brave/Firecrawl web-tool transport | ✅ shipped (P2-03; canned-fixture shaping + fake-server transport e2e) |
+| Configurable `web_search` provider (brave/firecrawl/searxng/exa/tavily/duckduckgo, smart discovery) | ✅ shipped |
 | Multiturn continuation + safety-escalation e2e | ✅ shipped (P2-06) |
 | Hostile-stream robustness e2e | ✅ shipped (P2-07) |
 | Fixture replay integration (11 files / 7 scenarios) | ✅ shipped (P2-04) |

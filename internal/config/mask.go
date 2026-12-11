@@ -413,6 +413,8 @@ func ResolvedSecretValues(cfg *Config) []string {
 	add(cfg.AuthToken)
 	add(cfg.WebTools.BraveAPIKey)
 	add(cfg.WebTools.FirecrawlAPIKey)
+	add(cfg.WebTools.ExaAPIKey)
+	add(cfg.WebTools.TavilyAPIKey)
 	for _, model := range cfg.Models {
 		add(model.APIKey)
 	}

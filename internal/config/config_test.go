@@ -350,7 +350,7 @@ func TestBootErrorWordingPinned(t *testing.T) {
 			name:    "web tools without a key",
 			content: "[web_tools]",
 			// Elixir: Config [web_tools] needs brave_api_key and/or firecrawl_api_key
-			want: "Config [web_tools] must include brave_api_key or firecrawl_api_key",
+			want: "Config [web_tools] must include brave_api_key, firecrawl_api_key, exa_api_key, tavily_api_key, or searxng_url",
 		},
 		{
 			name:    "secret of the wrong shape",
@@ -376,7 +376,7 @@ func TestAuthTokenSecret(t *testing.T) {
 
 func TestWebToolsRequiresAKey(t *testing.T) {
 	_, err := loadString(t, minimalConfig("[web_tools]"))
-	assertError(t, err, "Config [web_tools] must include brave_api_key or firecrawl_api_key")
+	assertError(t, err, "Config [web_tools] must include brave_api_key, firecrawl_api_key, exa_api_key, tavily_api_key, or searxng_url")
 }
 
 func TestWebToolsBraveOnly(t *testing.T) {
@@ -412,6 +412,90 @@ brave_api_key = ""
 firecrawl_api_key = "x"
 `))
 	assertError(t, err, "Config brave_api_key must not be empty")
+}
+
+func TestWebToolsSearchProviderSelection(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    SearchProvider
+	}{
+		{"auto brave", `[web_tools]
+brave_api_key = "k"
+`, SearchProviderBrave},
+		{"auto exa", `[web_tools]
+exa_api_key = "k"
+`, SearchProviderExa},
+		{"auto tavily", `[web_tools]
+tavily_api_key = "k"
+`, SearchProviderTavily},
+		{"auto searxng", `[web_tools]
+searxng_url = "http://127.0.0.1:8888"
+`, SearchProviderSearxng},
+		{"firecrawl stays scrape-only", `[web_tools]
+firecrawl_api_key = "k"
+`, ""},
+		{"explicit firecrawl", `[web_tools]
+web_search_provider = "firecrawl"
+firecrawl_api_key = "k"
+`, SearchProviderFirecrawl},
+		{"explicit wins over auto", `[web_tools]
+web_search_provider = "searxng"
+brave_api_key = "k"
+searxng_url = "http://127.0.0.1:8888"
+`, SearchProviderSearxng},
+		{"explicit duckduckgo needs no credential", `[web_tools]
+web_search_provider = "duckduckgo"
+`, SearchProviderDuckDuckGo},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			config := mustLoad(t, minimalConfig(test.content))
+			if got := config.WebTools.EffectiveSearchProvider(); got != test.want {
+				t.Errorf("EffectiveSearchProvider() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestWebToolsSearchProviderValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			name:    "unknown provider",
+			content: "[web_tools]\nweb_search_provider = \"banana\"\nbrave_api_key = \"k\"\n",
+			want:    `Config web_search_provider must be one of "brave", "firecrawl", "searxng", "exa", "tavily", or "duckduckgo", got "banana"`,
+		},
+		{
+			name:    "provider without its key",
+			content: "[web_tools]\nweb_search_provider = \"exa\"\nbrave_api_key = \"k\"\n",
+			want:    `Config web_search_provider "exa" requires exa_api_key`,
+		},
+		{
+			name:    "searxng without url",
+			content: "[web_tools]\nweb_search_provider = \"searxng\"\nbrave_api_key = \"k\"\n",
+			want:    `Config web_search_provider "searxng" requires searxng_url`,
+		},
+		{
+			name:    "searxng url without scheme",
+			content: "[web_tools]\nsearxng_url = \"127.0.0.1:8888\"\n",
+			want:    "Config searxng_url: invalid endpoint URL: 127.0.0.1:8888",
+		},
+		{
+			name:    "searxng url metadata rejected",
+			content: "[web_tools]\nsearxng_url = \"http://169.254.169.254\"\n",
+			want:    `Config searxng_url: endpoint URL "http://169.254.169.254" resolves to a link-local or metadata address, which is not allowed`,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := loadString(t, minimalConfig(test.content))
+			assertError(t, err, test.want)
+		})
+	}
 }
 
 func TestPerModelOverrides(t *testing.T) {

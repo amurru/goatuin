@@ -182,7 +182,7 @@ func parseCommandSecret(raw any, label string) (Secret, error) {
 //	  / Config api_key cmd produced an empty value
 //	Config api_key command "false" failed: exit status 1
 //	  / Config api_key cmd failed with exit N
-//	Config [web_tools] must include brave_api_key or firecrawl_api_key
+//	Config [web_tools] must include brave_api_key, firecrawl_api_key, exa_api_key, tavily_api_key, or searxng_url
 //	  / Config [web_tools] needs brave_api_key and/or firecrawl_api_key
 //	Config api_key must be a non-empty string, { env = "VAR" }, or { cmd = { run = ... } }
 //	  / Config api_key must have an `env` or `cmd` key or be a string, got: ...

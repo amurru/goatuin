@@ -196,8 +196,12 @@ func (app *App) fillDashboardConfig(view *dashboardView, cfg *appconfig.Config, 
 	view.Secrets = []configEntry{
 		{Name: "api_key", State: cfg.APIKey.String()},
 		{Name: "auth_token", State: cfg.AuthToken.String()},
+		{Name: "web_tools.web_search_provider", State: string(cfg.WebTools.EffectiveSearchProvider())},
 		{Name: "web_tools.brave_api_key", State: cfg.WebTools.BraveAPIKey.String()},
 		{Name: "web_tools.firecrawl_api_key", State: cfg.WebTools.FirecrawlAPIKey.String()},
+		{Name: "web_tools.exa_api_key", State: cfg.WebTools.ExaAPIKey.String()},
+		{Name: "web_tools.tavily_api_key", State: cfg.WebTools.TavilyAPIKey.String()},
+		{Name: "web_tools.searxng_url", State: setState(cfg.WebTools.SearxngURL != "")},
 	}
 	view.Headers = headerEntries(cfg.Request.Headers)
 
@@ -308,4 +312,13 @@ func buildRevision() string {
 		}
 	}
 	return "-"
+}
+
+// setState renders the configured/unconfigured state of a non-secret config
+// value (never the value itself).
+func setState(set bool) string {
+	if set {
+		return "set"
+	}
+	return "unset"
 }

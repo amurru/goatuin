@@ -13,6 +13,10 @@ import (
 // configured keys, in the fixed order web_search then web_scrape.
 // Registration order is the wire order and the prompt-cache contract.
 //
+// web_search uses the effective search provider (see
+// config.WebToolsConfig.EffectiveSearchProvider); web_scrape is registered
+// whenever a Firecrawl key is set.
+//
 // The executors are the P0-20 webtools implementations. The transport is the
 // one injected through WithWebTransport (tests, or the HTTP composition root);
 // when none was injected the production guarded transport is the default. An
@@ -22,14 +26,19 @@ func (i *Instance) registerWebTools(cfg config.WebToolsConfig) *Instance {
 		return i
 	}
 
+	provider := cfg.EffectiveSearchProvider()
 	env := webtools.Env{
+		SearchProvider:  string(provider),
 		BraveAPIKey:     cfg.BraveAPIKey.Value(),
 		FirecrawlAPIKey: cfg.FirecrawlAPIKey.Value(),
+		ExaAPIKey:       cfg.ExaAPIKey.Value(),
+		TavilyAPIKey:    cfg.TavilyAPIKey.Value(),
+		SearxngURL:      cfg.SearxngURL,
 		Transport:       i.webToolTransport(),
 	}
 
 	next := i
-	if cfg.BraveAPIKey.IsSet() {
+	if provider != "" {
 		next = next.WithServerTool(tools.WebSearch(), func(ctx context.Context, input any) (string, error) {
 			return webtools.Search(ctx, env, input)
 		})

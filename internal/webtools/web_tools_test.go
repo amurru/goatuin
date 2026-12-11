@@ -420,3 +420,248 @@ func equalHeaders(left, right []Header) bool {
 	}
 	return true
 }
+
+// TestWebSearchProviders pins each provider's request shape and result
+// shaping. Every provider shares the same tool-visible output envelope.
+func TestWebSearchProviders(t *testing.T) {
+	tests := []struct {
+		name        string
+		env         func(Transport) Env
+		wantMethod  Method
+		wantURL     string
+		wantHeaders []Header
+		wantBody    string
+		body        string
+		wantTitle   string
+	}{
+		{
+			name: "brave",
+			env: func(transport Transport) Env {
+				return Env{SearchProvider: "brave", BraveAPIKey: "brave-key", Transport: transport}
+			},
+			wantMethod: Get,
+			wantURL:    "https://api.search.brave.com/res/v1/web/search?q=go%20lang&count=5&search_lang=en",
+			wantHeaders: []Header{
+				{Name: "X-Subscription-Token", Value: "brave-key"},
+				{Name: "Accept", Value: "application/json"},
+			},
+			body:      `{"web":{"results":[{"title":"Brave Go","url":"https://go.dev","description":"Brave says"}]}}`,
+			wantTitle: "Brave Go",
+		},
+		{
+			name: "firecrawl v2",
+			env: func(transport Transport) Env {
+				return Env{SearchProvider: "firecrawl", FirecrawlAPIKey: "fc-key", Transport: transport}
+			},
+			wantMethod: Post,
+			wantURL:    "https://api.firecrawl.dev/v2/search",
+			wantHeaders: []Header{
+				{Name: "Authorization", Value: "Bearer fc-key"},
+				{Name: "Content-Type", Value: "application/json"},
+			},
+			wantBody:  `{"query":"go lang","limit":5}`,
+			body:      `{"success":true,"data":{"web":[{"title":"Firecrawl Go","url":"https://go.dev","description":"Firecrawl says"}]}}`,
+			wantTitle: "Firecrawl Go",
+		},
+		{
+			name: "firecrawl v1 array",
+			env: func(transport Transport) Env {
+				return Env{SearchProvider: "firecrawl", FirecrawlAPIKey: "fc-key", Transport: transport}
+			},
+			wantMethod: Post,
+			wantURL:    "https://api.firecrawl.dev/v2/search",
+			wantHeaders: []Header{
+				{Name: "Authorization", Value: "Bearer fc-key"},
+				{Name: "Content-Type", Value: "application/json"},
+			},
+			wantBody:  `{"query":"go lang","limit":5}`,
+			body:      `{"success":true,"data":[{"title":"Firecrawl v1","url":"https://go.dev","description":"old shape"}]}`,
+			wantTitle: "Firecrawl v1",
+		},
+		{
+			name: "searxng",
+			env: func(transport Transport) Env {
+				return Env{SearchProvider: "searxng", SearxngURL: "http://127.0.0.1:8888/", Transport: transport}
+			},
+			wantMethod:  Get,
+			wantURL:     "http://127.0.0.1:8888/search?q=go%20lang&format=json",
+			wantHeaders: []Header{{Name: "Accept", Value: "application/json"}},
+			body:        `{"results":[{"title":"Searx Go","url":"https://go.dev","content":"Searx says"}]}`,
+			wantTitle:   "Searx Go",
+		},
+		{
+			name: "exa",
+			env: func(transport Transport) Env {
+				return Env{SearchProvider: "exa", ExaAPIKey: "exa-key", Transport: transport}
+			},
+			wantMethod: Post,
+			wantURL:    "https://api.exa.ai/search",
+			wantHeaders: []Header{
+				{Name: "x-api-key", Value: "exa-key"},
+				{Name: "Content-Type", Value: "application/json"},
+			},
+			wantBody:  `{"query":"go lang","numResults":5}`,
+			body:      `{"results":[{"title":"Exa Go","url":"https://go.dev","text":"Exa says"}]}`,
+			wantTitle: "Exa Go",
+		},
+		{
+			name: "tavily",
+			env: func(transport Transport) Env {
+				return Env{SearchProvider: "tavily", TavilyAPIKey: "tvly-key", Transport: transport}
+			},
+			wantMethod: Post,
+			wantURL:    "https://api.tavily.com/search",
+			wantHeaders: []Header{
+				{Name: "Authorization", Value: "Bearer tvly-key"},
+				{Name: "Content-Type", Value: "application/json"},
+			},
+			wantBody:  `{"query":"go lang","max_results":5}`,
+			body:      `{"results":[{"title":"Tavily Go","url":"https://go.dev","content":"Tavily says"}]}`,
+			wantTitle: "Tavily Go",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var captured HTTPRequest
+			env := test.env(func(_ context.Context, request HTTPRequest) (Response, error) {
+				captured = request
+				return Response{Status: 200, Body: test.body}, nil
+			})
+
+			text, err := Search(context.Background(), env, map[string]any{"query": "go lang"})
+			if err != nil {
+				t.Fatalf("Search() error = %v", err)
+			}
+			if captured.Method != test.wantMethod {
+				t.Errorf("method = %v, want %v", captured.Method, test.wantMethod)
+			}
+			if captured.URL != test.wantURL {
+				t.Errorf("url = %q, want %q", captured.URL, test.wantURL)
+			}
+			if !equalHeaders(captured.Headers, test.wantHeaders) {
+				t.Errorf("headers = %#v, want %#v", captured.Headers, test.wantHeaders)
+			}
+			if captured.Body != test.wantBody {
+				t.Errorf("body = %q, want %q", captured.Body, test.wantBody)
+			}
+			if !strings.Contains(text, "<title>"+test.wantTitle+"</title>") {
+				t.Errorf("text = %q, want title %q", text, test.wantTitle)
+			}
+		})
+	}
+}
+
+// Each provider's missing credential is its own loud error, before any request.
+func TestWebSearchProviderRequiresItsCredential(t *testing.T) {
+	tests := []struct {
+		env  Env
+		want string
+	}{
+		{Env{SearchProvider: "brave"}, "Brave API key not configured"},
+		{Env{SearchProvider: "firecrawl"}, "Firecrawl API key not configured"},
+		{Env{SearchProvider: "searxng"}, "SearXNG URL not configured"},
+		{Env{SearchProvider: "exa"}, "Exa API key not configured"},
+		{Env{SearchProvider: "tavily"}, "Tavily API key not configured"},
+	}
+	for _, test := range tests {
+		test.env.Transport = noRequest(t)
+		_, err := Search(context.Background(), test.env, map[string]any{"query": "go"})
+		if err == nil || err.Error() != test.want {
+			t.Errorf("provider %q err = %v, want %q", test.env.SearchProvider, err, test.want)
+		}
+	}
+}
+
+func TestWebSearchUnknownProvider(t *testing.T) {
+	env := testEnv(noRequest(t))
+	env.SearchProvider = "banana"
+	_, err := Search(context.Background(), env, map[string]any{"query": "go"})
+	if err == nil || err.Error() != `unknown search provider "banana"` {
+		t.Fatalf("err = %v, want unknown search provider", err)
+	}
+}
+
+const duckduckgoLiteBody = `<html><body><table>
+<tr><td><a rel="nofollow" href="https://go.dev" class='result-link'>Go <b>Lang</b></a></td></tr>
+<tr><td class='result-snippet'>The Go &amp; site</td></tr>
+<tr><td><a rel="nofollow" href="https://example.com" class='result-link'>Example</a></td></tr>
+<tr><td class='result-snippet'>Second snippet</td></tr>
+</table></body></html>`
+
+func TestWebSearchDuckDuckGo(t *testing.T) {
+	var captured HTTPRequest
+	env := Env{SearchProvider: "duckduckgo", Transport: func(_ context.Context, request HTTPRequest) (Response, error) {
+		captured = request
+		return Response{Status: 200, Body: duckduckgoLiteBody}, nil
+	}}
+
+	text, err := Search(context.Background(), env, map[string]any{"query": "go lang"})
+	if err != nil {
+		t.Fatalf("Search() error = %v", err)
+	}
+	if captured.Method != Post || captured.URL != "https://lite.duckduckgo.com/lite/" {
+		t.Fatalf("request = %v %s, want POST lite endpoint", captured.Method, captured.URL)
+	}
+	if captured.Body != "q=go%20lang&kl=us-en" {
+		t.Fatalf("body = %q", captured.Body)
+	}
+	if got := captured.Headers[0]; got != (Header{Name: "Content-Type", Value: "application/x-www-form-urlencoded"}) {
+		t.Fatalf("first header = %#v", got)
+	}
+	for _, want := range []string{
+		"<title>Go Lang</title>",
+		"<url>https://go.dev</url>",
+		"<description>The Go &amp; site</description>",
+		"<title>Example</title>",
+		"<description>Second snippet</description>",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text = %q, want %q", text, want)
+		}
+	}
+}
+
+// The html.duckduckgo.com variant wraps links in the /l/?uddg= redirect and
+// uses different class names; both are decoded.
+func TestWebSearchDuckDuckGoRedirectShape(t *testing.T) {
+	body := `<div class="result"><a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fdocs&amp;rut=abc">Docs</a>` +
+		`<a class="result__snippet" href="x">Read <em>this</em></a></div>`
+	env := Env{SearchProvider: "duckduckgo", Transport: func(context.Context, HTTPRequest) (Response, error) {
+		return Response{Status: 200, Body: body}, nil
+	}}
+
+	text, err := Search(context.Background(), env, map[string]any{"query": "docs"})
+	if err != nil {
+		t.Fatalf("Search() error = %v", err)
+	}
+	if !strings.Contains(text, "<url>https://example.org/docs</url>") {
+		t.Errorf("text = %q, want the unwrapped uddg URL", text)
+	}
+	if !strings.Contains(text, "<description>Read this</description>") {
+		t.Errorf("text = %q, want the tag-stripped snippet", text)
+	}
+}
+
+func TestWebSearchDuckDuckGoChallenge(t *testing.T) {
+	env := Env{SearchProvider: "duckduckgo", Transport: func(context.Context, HTTPRequest) (Response, error) {
+		return Response{Status: 200, Body: `<div class="anomaly-modal">Unfortunately, bots use DuckDuckGo too.</div>`}, nil
+	}}
+	_, err := Search(context.Background(), env, map[string]any{"query": "go"})
+	if err == nil || err.Error() != "Search failed: DuckDuckGo returned a bot challenge" {
+		t.Fatalf("err = %v, want the bot-challenge error", err)
+	}
+}
+
+func TestWebSearchDuckDuckGoNoResults(t *testing.T) {
+	env := Env{SearchProvider: "duckduckgo", Transport: func(context.Context, HTTPRequest) (Response, error) {
+		return Response{Status: 200, Body: `<html><body>nothing here</body></html>`}, nil
+	}}
+	text, err := Search(context.Background(), env, map[string]any{"query": "go"})
+	if err != nil {
+		t.Fatalf("Search() error = %v", err)
+	}
+	if text != "No search results found." {
+		t.Fatalf("text = %q, want the empty-results marker", text)
+	}
+}

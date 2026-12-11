@@ -60,16 +60,60 @@ type RequestConfig struct {
 	Body []openaiendpoint.Field
 }
 
+// SearchProvider names the web_search backend. The zero value means "not
+// explicitly configured"; EffectiveSearchProvider resolves it.
+type SearchProvider string
+
+const (
+	SearchProviderBrave      SearchProvider = "brave"
+	SearchProviderFirecrawl  SearchProvider = "firecrawl"
+	SearchProviderSearxng    SearchProvider = "searxng"
+	SearchProviderExa        SearchProvider = "exa"
+	SearchProviderTavily     SearchProvider = "tavily"
+	SearchProviderDuckDuckGo SearchProvider = "duckduckgo"
+)
+
 // WebToolsConfig holds the server-tool credentials. A missing key disables
 // that tool; at least one key is required when [web_tools] is present.
+//
+// web_scrape is registered whenever FirecrawlAPIKey is set. web_search is
+// registered for the effective search provider: the explicit
+// SearchProvider when set, otherwise the first configured credential in the
+// auto-discovery order (see EffectiveSearchProvider).
 type WebToolsConfig struct {
+	SearchProvider  SearchProvider
 	BraveAPIKey     Secret
 	FirecrawlAPIKey Secret
+	ExaAPIKey       Secret
+	TavilyAPIKey    Secret
+	SearxngURL      string
 }
 
 // Enabled reports whether at least one web tool is configured.
 func (webTools WebToolsConfig) Enabled() bool {
-	return webTools.BraveAPIKey.IsSet() || webTools.FirecrawlAPIKey.IsSet()
+	return webTools.EffectiveSearchProvider() != "" || webTools.FirecrawlAPIKey.IsSet()
+}
+
+// EffectiveSearchProvider resolves the web_search backend. An explicit
+// SearchProvider wins. Otherwise the first configured credential wins in the
+// order brave, exa, tavily, searxng. Firecrawl is deliberately never
+// auto-selected: its key alone keeps registering only web_scrape, preserving
+// the upstream behavior, and firecrawl search must be requested explicitly.
+func (webTools WebToolsConfig) EffectiveSearchProvider() SearchProvider {
+	if webTools.SearchProvider != "" {
+		return webTools.SearchProvider
+	}
+	switch {
+	case webTools.BraveAPIKey.IsSet():
+		return SearchProviderBrave
+	case webTools.ExaAPIKey.IsSet():
+		return SearchProviderExa
+	case webTools.TavilyAPIKey.IsSet():
+		return SearchProviderTavily
+	case webTools.SearxngURL != "":
+		return SearchProviderSearxng
+	}
+	return ""
 }
 
 // AdminConfig is the embedded management UI configuration. Enabled and Prefix
@@ -299,7 +343,9 @@ func (config Config) Format(state fmt.State, _ rune) {
 }
 
 func (webTools WebToolsConfig) summary() string {
-	return fmt.Sprintf("brave:%s firecrawl:%s", webTools.BraveAPIKey, webTools.FirecrawlAPIKey)
+	return fmt.Sprintf("provider:%s brave:%s firecrawl:%s exa:%s tavily:%s searxng:%t",
+		webTools.EffectiveSearchProvider(), webTools.BraveAPIKey, webTools.FirecrawlAPIKey,
+		webTools.ExaAPIKey, webTools.TavilyAPIKey, webTools.SearxngURL != "")
 }
 
 // Holder owns the active configuration snapshot. The pointer is swapped

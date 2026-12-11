@@ -17,9 +17,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Release workflow (0.1.0 retry)**: The GitHub release job now filters the artifact download with `pattern: goatuin-linux-*` - the image job leaves a temporary buildx cache artifact (`<owner>~<repo>~<id>.dockerbuild`) in the run, and downloading it aborts the release - and grants `actions: read`, which `actions/download-artifact@v4` needs because an explicit `permissions:` block sets every unlisted scope to none.
-
 ### Security
+
+## [0.2.0] - 2026-12-11
+
+### Added
+
+- **Configurable web_search provider**: `[web_tools]` now supports `web_search_provider` (`brave`, `firecrawl`, `searxng`, `exa`, `tavily`, `duckduckgo`) with `exa_api_key`, `tavily_api_key`, and `searxng_url` credentials. When the provider is unset it is auto-discovered from configured credentials (brave > exa > tavily > searxng); Firecrawl search stays explicit so a scrape-only Firecrawl key keeps its upstream behavior, and DuckDuckGo (no credential) is explicit-only. The `web_search` tool definition is unchanged (prompt-cache contract); only the executor and credential validation differ per provider. `searxng_url` goes through the DEV-2 endpoint validation. DuckDuckGo is best-effort HTML scraping (no official API) and reports its bot challenge as an error tool result.
+
+### Fixed
+
+- **Release workflow (0.1.0 retry)**: The GitHub release job now filters the artifact download with `pattern: goatuin-linux-*` - the image job leaves a temporary buildx cache artifact (`<owner>~<repo>~<id>.dockerbuild`) in the run, and downloading it aborts the release - and grants `actions: read`, which `actions/download-artifact@v4` needs because an explicit `permissions:` block sets every unlisted scope to none.
 
 ## [0.1.0] - 2026-12-11
 

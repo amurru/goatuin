@@ -305,34 +305,91 @@ func parseWebTools(raw any) (WebToolsConfig, error) {
 		return WebToolsConfig{}, fmt.Errorf("Config [web_tools] must be a table")
 	}
 	var webTools WebToolsConfig
-	if value, ok := webToolsTable["brave_api_key"]; ok {
-		secret, err := parseSecret(value, "brave_api_key")
-		if err != nil {
-			return WebToolsConfig{}, fmt.Errorf("Config %s", err)
+	if value, ok := webToolsTable["web_search_provider"]; ok {
+		provider, ok := stringValue(value)
+		if !ok {
+			return WebToolsConfig{}, fmt.Errorf("Config web_search_provider must be a string")
 		}
-		secret, err = resolveSecret(secret, "brave_api_key")
-		if err != nil {
-			return WebToolsConfig{}, fmt.Errorf("Config %s", err)
+		switch SearchProvider(provider) {
+		case SearchProviderBrave, SearchProviderFirecrawl, SearchProviderSearxng,
+			SearchProviderExa, SearchProviderTavily, SearchProviderDuckDuckGo:
+			webTools.SearchProvider = SearchProvider(provider)
+		default:
+			return WebToolsConfig{}, fmt.Errorf(
+				`Config web_search_provider must be one of "brave", "firecrawl", "searxng", "exa", "tavily", or "duckduckgo", got %q`,
+				provider,
+			)
 		}
-		webTools.BraveAPIKey = secret
 	}
-	if value, ok := webToolsTable["firecrawl_api_key"]; ok {
-		secret, err := parseSecret(value, "firecrawl_api_key")
+	for _, entry := range []struct {
+		key    string
+		target *Secret
+	}{
+		{"brave_api_key", &webTools.BraveAPIKey},
+		{"firecrawl_api_key", &webTools.FirecrawlAPIKey},
+		{"exa_api_key", &webTools.ExaAPIKey},
+		{"tavily_api_key", &webTools.TavilyAPIKey},
+	} {
+		value, ok := webToolsTable[entry.key]
+		if !ok {
+			continue
+		}
+		secret, err := parseSecret(value, entry.key)
 		if err != nil {
 			return WebToolsConfig{}, fmt.Errorf("Config %s", err)
 		}
-		secret, err = resolveSecret(secret, "firecrawl_api_key")
+		secret, err = resolveSecret(secret, entry.key)
 		if err != nil {
 			return WebToolsConfig{}, fmt.Errorf("Config %s", err)
 		}
-		webTools.FirecrawlAPIKey = secret
+		*entry.target = secret
+	}
+	if value, ok := webToolsTable["searxng_url"]; ok {
+		url, ok := stringValue(value)
+		if !ok || url == "" {
+			return WebToolsConfig{}, fmt.Errorf("Config searxng_url must be a non-empty string")
+		}
+		if _, err := openaiendpoint.NewOptions(url, nil, nil, nil, "searxng"); err != nil {
+			return WebToolsConfig{}, fmt.Errorf("Config searxng_url: %s", err)
+		}
+		webTools.SearxngURL = url
 	}
 	if !webTools.Enabled() {
 		return WebToolsConfig{}, fmt.Errorf(
-			"Config [web_tools] must include brave_api_key or firecrawl_api_key",
+			"Config [web_tools] must include brave_api_key, firecrawl_api_key, exa_api_key, tavily_api_key, or searxng_url",
 		)
 	}
+	if err := webTools.validateSearchCredential(); err != nil {
+		return WebToolsConfig{}, err
+	}
 	return webTools, nil
+}
+
+// validateSearchCredential checks that the effective search provider has the
+// credential it needs. It names the provider so a typo in one key is obvious.
+func (webTools WebToolsConfig) validateSearchCredential() error {
+	provider := webTools.EffectiveSearchProvider()
+	required := func(configured bool, key string) error {
+		if configured {
+			return nil
+		}
+		return fmt.Errorf("Config web_search_provider %q requires %s", provider, key)
+	}
+	switch provider {
+	case SearchProviderBrave:
+		return required(webTools.BraveAPIKey.IsSet(), "brave_api_key")
+	case SearchProviderFirecrawl:
+		return required(webTools.FirecrawlAPIKey.IsSet(), "firecrawl_api_key")
+	case SearchProviderSearxng:
+		return required(webTools.SearxngURL != "", "searxng_url")
+	case SearchProviderExa:
+		return required(webTools.ExaAPIKey.IsSet(), "exa_api_key")
+	case SearchProviderTavily:
+		return required(webTools.TavilyAPIKey.IsSet(), "tavily_api_key")
+	case SearchProviderDuckDuckGo:
+		return nil
+	}
+	return nil
 }
 
 func readPromptFn(raw any) (PromptFn, error) {

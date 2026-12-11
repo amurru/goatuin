@@ -67,6 +67,37 @@ func TestWebToolsRegisterPerConfiguredKey(t *testing.T) {
 			wantScrape:     true,
 			wantServerList: []string{"web_search", "web_scrape"},
 		},
+		{
+			name:           "exa auto-discovered",
+			webTools:       "[web_tools]\nexa_api_key = \"exa-key\"\n",
+			wantSearch:     true,
+			wantServerList: []string{"web_search"},
+		},
+		{
+			name:           "tavily auto-discovered",
+			webTools:       "[web_tools]\ntavily_api_key = \"tavily-key\"\n",
+			wantSearch:     true,
+			wantServerList: []string{"web_search"},
+		},
+		{
+			name:           "searxng auto-discovered",
+			webTools:       "[web_tools]\nsearxng_url = \"http://127.0.0.1:8888\"\n",
+			wantSearch:     true,
+			wantServerList: []string{"web_search"},
+		},
+		{
+			name:           "firecrawl explicit search plus scrape",
+			webTools:       "[web_tools]\nweb_search_provider = \"firecrawl\"\nfirecrawl_api_key = \"firecrawl-key\"\n",
+			wantSearch:     true,
+			wantScrape:     true,
+			wantServerList: []string{"web_search", "web_scrape"},
+		},
+		{
+			name:           "duckduckgo explicit",
+			webTools:       "[web_tools]\nweb_search_provider = \"duckduckgo\"\n",
+			wantSearch:     true,
+			wantServerList: []string{"web_search"},
+		},
 	}
 
 	for _, test := range tests {
@@ -123,6 +154,46 @@ func TestWebToolsUseInjectedTransport(t *testing.T) {
 	}
 	if got := headerValue(captured.Headers, "X-Subscription-Token"); got != "brave-key" {
 		t.Fatalf("X-Subscription-Token = %q", got)
+	}
+}
+
+// TestWebToolsExecutorUsesConfiguredProvider proves the auto-discovered
+// provider (not just Brave) is threaded into the registered executor.
+func TestWebToolsExecutorUsesConfiguredProvider(t *testing.T) {
+	var captured *webtools.HTTPRequest
+	transport := webtools.Transport(func(_ context.Context, request webtools.HTTPRequest) (webtools.Response, error) {
+		copied := request
+		captured = &copied
+		return webtools.Response{
+			Status: 200,
+			Body:   `{"results":[{"title":"Go","url":"https://go.dev","text":"Exa site"}]}`,
+		}, nil
+	})
+
+	instance := FromConfig(
+		loadInstanceConfig(t, "[web_tools]\nexa_api_key = \"exa-key\"\n"),
+		WithWebTransport(transport),
+	)
+
+	result := instance.ExecuteServerTool(context.Background(), turn.ToolCall{
+		ID:    "tu_1",
+		Name:  "web_search",
+		Input: map[string]any{"query": "go language"},
+	})
+	if result.IsError {
+		t.Fatalf("ExecuteServerTool(web_search) = %+v, want success", result)
+	}
+	if !strings.Contains(result.Result, "<title>Go</title>") {
+		t.Fatalf("result = %q, want the shaped Exa result", result.Result)
+	}
+	if captured == nil {
+		t.Fatal("injected transport was not called")
+	}
+	if captured.URL != "https://api.exa.ai/search" {
+		t.Fatalf("transport URL = %q, want the Exa endpoint", captured.URL)
+	}
+	if got := headerValue(captured.Headers, "x-api-key"); got != "exa-key" {
+		t.Fatalf("x-api-key = %q", got)
 	}
 }
 
