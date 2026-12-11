@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Build identity on the dashboard**: `make build` and the Docker image now inject `main.version`/`main.revision` (git-derived by default, overridable with `VERSION`/`REVISION` and the `GOATUIN_VERSION`/`GOATUIN_REVISION` compose build args), and the release workflow injects the revision alongside the tag. Previously only release binaries set the version, so local builds showed `devel`, and the Docker build context has no `.git`, so the revision always rendered as `-`.
+
 ### Security
 
 ## [0.2.0] - 2026-12-11

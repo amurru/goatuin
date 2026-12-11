@@ -561,3 +561,14 @@ func TestFormatUptime(t *testing.T) {
 		}
 	}
 }
+
+// The injected revision wins over Go's embedded VCS stamp; an empty injection
+// keeps the build-info fallback, so local `go build` checkouts still show one.
+func TestRevisionOrBuildInfo(t *testing.T) {
+	if got := (&App{revision: "deadbeef"}).revisionOrBuildInfo(); got != "deadbeef" {
+		t.Errorf("injected revision = %q, want deadbeef", got)
+	}
+	if got := (&App{}).revisionOrBuildInfo(); got != buildRevision() {
+		t.Errorf("fallback revision = %q, want buildRevision() %q", got, buildRevision())
+	}
+}

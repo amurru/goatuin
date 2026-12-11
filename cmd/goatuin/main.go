@@ -37,10 +37,15 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// version is the build identity reported as goatuin_build_info{version}.
-// Release builds set it with -ldflags "-X main.version=<tag>" (release flags
-// belong to P4-03); development builds report "devel".
+// version is the build identity reported as goatuin_build_info{version} and on
+// the admin dashboard. Release and container builds set it with
+// -ldflags "-X main.version=<tag>"; development builds report "devel".
 var version = "devel"
+
+// revision is the VCS revision shown on the admin dashboard. Builds set it
+// with -ldflags "-X main.revision=<sha>"; when empty the dashboard falls back
+// to the VCS stamp Go embeds in the binary (present for local git builds).
+var revision = ""
 
 // run parses arguments and returns the process exit code. It is split out from
 // main so the CLI contract can be tested without spawning a process.
@@ -217,6 +222,7 @@ func serve(path string, stderr io.Writer) error {
 			Config:     func() *appconfig.Config { return source.Current().Config },
 			Logger:     logger.Slog(),
 			Version:    version,
+			Revision:   revision,
 			Inspector:  ring,
 			// The editor's save path is the SIGHUP path: same validation,
 			// same restart-only refusal, same atomic snapshot swap. The

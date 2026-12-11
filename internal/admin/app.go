@@ -62,6 +62,9 @@ type AppOptions struct {
 	Logger *slog.Logger
 	// Version is the build identity shown on the dashboard.
 	Version string
+	// Revision is the VCS revision shown on the dashboard. Empty falls back
+	// to the VCS stamp embedded in the binary.
+	Revision string
 	// StartedAt is the process start time the uptime display counts from.
 	// Zero selects the moment NewApp runs.
 	StartedAt time.Time
@@ -138,6 +141,7 @@ type App struct {
 	config        func() *appconfig.Config
 	logger        *slog.Logger
 	version       string
+	revision      string
 	inspector     *inspector.Ring
 	secureCookies bool
 	now           func() time.Time
@@ -175,6 +179,7 @@ func NewApp(options AppOptions) (*App, error) {
 		config:        options.Config,
 		logger:        options.Logger,
 		version:       options.Version,
+		revision:      options.Revision,
 		inspector:     options.Inspector,
 		secureCookies: options.SecureCookies,
 		now:           options.Now,

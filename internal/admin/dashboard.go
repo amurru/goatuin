@@ -148,7 +148,7 @@ func (app *App) getDashboard(writer http.ResponseWriter, request *http.Request, 
 		Uptime:      formatUptime(now.Sub(app.startedAt)),
 		GoVersion:   runtime.Version(),
 		Platform:    runtime.GOOS + "/" + runtime.GOARCH,
-		Revision:    buildRevision(),
+		Revision:    app.revisionOrBuildInfo(),
 		AdminPrefix: adminPrefix,
 	}
 
@@ -297,6 +297,15 @@ func formatUptime(age time.Duration) string {
 	default:
 		return fmt.Sprintf("%ds", seconds)
 	}
+}
+
+// revisionOrBuildInfo prefers the revision injected at build time and falls
+// back to the VCS stamp Go embeds in the binary.
+func (app *App) revisionOrBuildInfo() string {
+	if app.revision != "" {
+		return app.revision
+	}
+	return buildRevision()
 }
 
 // buildRevision extracts the VCS revision the binary was built from, when the

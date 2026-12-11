@@ -12,6 +12,12 @@ FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
 ARG TARGETOS
 ARG TARGETARCH
 
+# Build identity shown on the admin dashboard and in goatuin_build_info.
+# The release workflow passes the tag and commit; plain builds keep the
+# development defaults.
+ARG VERSION=devel
+ARG REVISION=
+
 WORKDIR /src
 
 # Dependencies first: the module layer stays cached when only source changes.
@@ -27,7 +33,7 @@ COPY . .
 # files are needed beside the binaries. TARGETOS/TARGETARCH are set by BuildKit
 # for a multi-arch build; a plain local build falls back to the builder's own
 # platform.
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-$(go env GOARCH)} go build -trimpath -ldflags="-s -w" -o /out/goatuin ./cmd/goatuin
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-$(go env GOARCH)} go build -trimpath -ldflags="-s -w -X main.version=${VERSION} -X main.revision=${REVISION}" -o /out/goatuin ./cmd/goatuin
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-$(go env GOARCH)} go build -trimpath -ldflags="-s -w" -o /out/healthcheck ./cmd/healthcheck
 
 # /data is the SQLite directory (when the config sets db_path there, as the

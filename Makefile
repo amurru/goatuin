@@ -1,10 +1,17 @@
 GO ?= go
 BIN ?= bin/goatuin
 
+# Build identity for the dashboard and /metrics. The release workflow injects
+# the tag; local builds derive it from git so a real checkout never reports
+# "devel" or a missing revision. Override with VERSION=... REVISION=...
+VERSION ?= $(shell v=$$(git describe --tags --always --dirty 2>/dev/null); echo $${v:-devel} | sed 's/^v//')
+REVISION ?= $(shell git rev-parse HEAD 2>/dev/null || echo -)
+LDFLAGS ?= -X main.version=$(VERSION) -X main.revision=$(REVISION)
+
 .PHONY: build test lint check-changelog check-exec check-boundary
 
 build:
-	CGO_ENABLED=0 $(GO) build -trimpath -o $(BIN) ./cmd/goatuin
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/goatuin
 
 test:
 	$(GO) test ./...

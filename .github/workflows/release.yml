@@ -57,7 +57,7 @@ jobs:
         run: |
           mkdir -p dist
           GOARCH=${{ matrix.goarch }} go build -trimpath \
-            -ldflags "-X main.version=${GITHUB_REF_NAME#v}" \
+            -ldflags "-X main.version=${GITHUB_REF_NAME#v} -X main.revision=${GITHUB_SHA}" \
             -o dist/goatuin-linux-${{ matrix.goarch }} ./cmd/goatuin
       - uses: actions/upload-artifact@v4
         with:
@@ -97,6 +97,9 @@ jobs:
           file: ./Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
+          build-args: |
+            VERSION=${{ steps.tags.outputs.version }}
+            REVISION=${{ github.sha }}
           tags: |
             ${{ steps.tags.outputs.image }}:${{ steps.tags.outputs.version }}
             ${{ steps.tags.outputs.image }}:latest

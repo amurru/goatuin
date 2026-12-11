@@ -38,7 +38,7 @@ func TestDockerfileInvariants(t *testing.T) {
 		`CMD ["/healthcheck"]`,
 		`ENTRYPOINT ["/goatuin", "-config", "/etc/goatuin/config.toml"]`,
 		"COPY LICENSE NOTICE",
-		"go build -trimpath -ldflags=\"-s -w\" -o /out/goatuin ./cmd/goatuin",
+		"go build -trimpath -ldflags=\"-s -w -X main.version=${VERSION} -X main.revision=${REVISION}\" -o /out/goatuin ./cmd/goatuin",
 		"go build -trimpath -ldflags=\"-s -w\" -o /out/healthcheck ./cmd/healthcheck",
 	} {
 		if !strings.Contains(dockerfile, want) {

@@ -38,7 +38,11 @@
 
 services:
   goatuin:
-    build: .
+    build:
+      context: .
+      args:
+        VERSION: ${GOATUIN_VERSION:-devel}
+        REVISION: ${GOATUIN_REVISION:-}
     image: goatuin:local
     container_name: goatuin
     restart: unless-stopped
