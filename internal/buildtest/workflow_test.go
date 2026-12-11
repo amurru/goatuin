@@ -109,6 +109,9 @@ func TestReleaseWorkflowMatrixPinned(t *testing.T) {
 		"CHANGELOG.md",
 		"body_path: release-notes.md",
 		"no released section",
+		// The download must be filtered: the image job's temporary buildx
+		// cache artifact otherwise breaks it.
+		"pattern: goatuin-linux-*",
 	} {
 		if !strings.Contains(release, want) {
 			t.Errorf("release.yml does not contain %q; release notes must be generated from the CHANGELOG's released section (3.12)", want)

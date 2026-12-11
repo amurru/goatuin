@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Release workflow (0.1.0 retry)**: The GitHub release job now grants `actions: read` - an explicit `permissions:` block sets every unlisted scope to none, and `actions/download-artifact@v4` needs it - so the binaries can be attached reliably.
+- **Release workflow (0.1.0 retry)**: The GitHub release job now filters the artifact download with `pattern: goatuin-linux-*` - the image job leaves a temporary buildx cache artifact (`<owner>~<repo>~<id>.dockerbuild`) in the run, and downloading it aborts the release - and grants `actions: read`, which `actions/download-artifact@v4` needs because an explicit `permissions:` block sets every unlisted scope to none.
 
 ### Security
 
