@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Release workflow (0.1.0 retry)**: The GitHub release job now grants `actions: read` - an explicit `permissions:` block sets every unlisted scope to none, and `actions/download-artifact@v4` needs it - so the binaries can be attached reliably.
+
 ### Security
 
 ## [0.1.0] - 2026-12-11

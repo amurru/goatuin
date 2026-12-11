@@ -108,6 +108,9 @@ jobs:
     needs: [binaries, image]
     runs-on: ubuntu-latest
     permissions:
+      # actions: read is required by actions/download-artifact@v4; an explicit
+      # permissions block sets every unlisted scope to none.
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@v4
