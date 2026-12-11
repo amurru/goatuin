@@ -1,0 +1,48 @@
+# Deploy goatuin from the published GHCR image - no source tree or build
+# needed, so this is the file to copy to a new host.
+#
+#   cp compose.config.example.toml config.toml   # edit endpoint/default_model
+#   docker compose -f docker-compose.ghcr.yml up -d
+#   curl http://127.0.0.1:8080/healthz
+#
+# Pin a release with GOATUIN_VERSION, e.g. GOATUIN_VERSION=0.1.0.
+# The mounts, healthcheck, port binding, and volume-ownership notes are the
+# same as docker-compose.yml; see that file and docs/DEPLOYMENT.md.
+
+services:
+  goatuin:
+    image: ghcr.io/amurru/goatuin:${GOATUIN_VERSION:-latest}
+    container_name: goatuin
+    restart: unless-stopped
+    ports:
+      # Loopback only: the example config leaves /api/cli open (auth_token is
+      # optional), so publishing on all interfaces would let anyone on the LAN
+      # spend upstream tokens. Widen deliberately, or set auth_token first.
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./config.toml:/etc/goatuin/config.toml:ro
+      - goatuin-data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      # Same helper as the image's HEALTHCHECK: scratch has no shell or curl.
+      test: ["CMD", "/healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  # Optional local engine. Enable with
+  # `docker compose -f docker-compose.ghcr.yml --profile ollama up -d`
+  # and point the config's endpoint at http://ollama:11434/v1.
+  ollama:
+    image: ollama/ollama:latest
+    container_name: goatuin-ollama
+    profiles: ["ollama"]
+    volumes:
+      - ollama-data:/root/.ollama
+
+volumes:
+  goatuin-data:
+    name: goatuin-data
+  ollama-data:

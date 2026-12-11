@@ -75,3 +75,27 @@ func TestComposeInvariants(t *testing.T) {
 		}
 	}
 }
+
+// TestGHCRComposeInvariants pins the deploy-from-GHCR compose file: it pulls
+// the published image (pinnable by version) and keeps the same mounts,
+// healthcheck, and loopback binding as the build-based file.
+func TestGHCRComposeInvariants(t *testing.T) {
+	root := repoRoot(t)
+	compose := readRepoFile(t, root, "docker-compose.ghcr.yml")
+
+	for _, want := range []string{
+		"image: ghcr.io/amurru/goatuin:${GOATUIN_VERSION:-latest}",
+		"./config.toml:/etc/goatuin/config.toml:ro",
+		"goatuin-data:/data",
+		`test: ["CMD", "/healthcheck"]`,
+		`"127.0.0.1:8080:8080"`,
+		"host.docker.internal:host-gateway",
+	} {
+		if !strings.Contains(compose, want) {
+			t.Errorf("docker-compose.ghcr.yml does not contain %q", want)
+		}
+	}
+	if strings.Contains(compose, "build:") {
+		t.Error("docker-compose.ghcr.yml must not build; it deploys the published image")
+	}
+}

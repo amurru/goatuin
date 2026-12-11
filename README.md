@@ -100,7 +100,9 @@ for volumes, admin bootstrap, and the GHCR image):
 
 ```sh
 cp compose.config.example.toml config.toml
-docker compose up -d
+docker compose up -d                              # build locally
+# or start from the published image (no source tree needed):
+docker compose -f docker-compose.ghcr.yml up -d
 curl -s http://127.0.0.1:8080/healthz
 ```
 

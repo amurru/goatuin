@@ -56,7 +56,9 @@ jobs:
       - name: Build goatuin-linux-${{ matrix.goarch }}
         run: |
           mkdir -p dist
-          GOARCH=${{ matrix.goarch }} go build -trimpath -o dist/goatuin-linux-${{ matrix.goarch }} ./cmd/goatuin
+          GOARCH=${{ matrix.goarch }} go build -trimpath \
+            -ldflags "-X main.version=${GITHUB_REF_NAME#v}" \
+            -o dist/goatuin-linux-${{ matrix.goarch }} ./cmd/goatuin
       - uses: actions/upload-artifact@v4
         with:
           name: goatuin-linux-${{ matrix.goarch }}

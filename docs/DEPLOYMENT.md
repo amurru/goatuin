@@ -92,6 +92,16 @@ docker compose up -d
 curl -s http://127.0.0.1:8080/healthz
 ```
 
+To deploy the **published image** instead of building (the file to copy to a
+new host - it needs only this file and a config), use
+[`docker-compose.ghcr.yml`](../docker-compose.ghcr.yml):
+
+```sh
+cp compose.config.example.toml config.toml   # then edit endpoint/default_model
+docker compose -f docker-compose.ghcr.yml up -d
+# pin a release: GOATUIN_VERSION=0.1.0 docker compose -f docker-compose.ghcr.yml up -d
+```
+
 Engine wiring, all documented in comments in both files:
 
 - Ollama on the host: `endpoint = "http://host.docker.internal:11434/v1"`.
