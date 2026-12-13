@@ -134,17 +134,28 @@ func newStatusWriter(writer http.ResponseWriter) (http.ResponseWriter, *statusWr
 	return capture, capture
 }
 
+// probePath reports whether path is an unauthenticated liveness or readiness
+// probe. Container runtimes poll these continuously for the life of the
+// container, so their request records would dominate the log without carrying
+// operational signal; probe health is already visible through the container
+// health status and metrics.
+func probePath(path string) bool {
+	return path == RouteHealthz || path == RouteReadyz
+}
+
 // requestMiddleware owns the per-request scope, timing, logging, status
 // capture, and panic recovery. Recovery happens here so a panic in any later
 // middleware or handler logs at error level and, when no header has escaped,
 // still renders the fixed 500 JSON body. Once a handler has written, recovery
 // writes nothing: corrupting a partial SSE stream or JSON body is worse than a
-// truncated response.
+// truncated response. Liveness and readiness probes are admitted but not
+// logged (see probePath).
 func requestMiddleware(next http.Handler, source SnapshotSource, logger *observability.Logger, now func() time.Time, adminPrefix string) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		captureWriter, capture := newStatusWriter(writer)
 		started := now()
 		route := routeLabel(request, adminPrefix)
+		probe := probePath(request.URL.Path)
 		active := logger
 
 		defer func() {
@@ -157,7 +168,9 @@ func requestMiddleware(next http.Handler, source SnapshotSource, logger *observa
 					writeJSONError(captureWriter, http.StatusInternalServerError, "internal_error", "Internal server error")
 				}
 			}
-			active.RequestFinished(capture.Status(), now().Sub(started))
+			if !probe {
+				active.RequestFinished(capture.Status(), now().Sub(started))
+			}
 		}()
 
 		scope := newScope(source, started, request)
@@ -168,7 +181,9 @@ func requestMiddleware(next http.Handler, source SnapshotSource, logger *observa
 			ClientVersion: clientVersionValue(scope.AppVersion),
 		})
 		scope.Logger = active
-		active.RequestStarted(request.Method)
+		if !probe {
+			active.RequestStarted(request.Method)
+		}
 
 		ctx := context.WithValue(request.Context(), scopeContextKey{}, scope)
 		next.ServeHTTP(captureWriter, request.WithContext(ctx))

@@ -59,7 +59,7 @@ services:
     healthcheck:
       # Same helper as the image's HEALTHCHECK: scratch has no shell or curl.
       test: ["CMD", "/healthcheck"]
-      interval: 10s
+      interval: 30s
       timeout: 5s
       retries: 3
       start_period: 5s

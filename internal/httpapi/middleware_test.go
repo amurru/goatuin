@@ -360,6 +360,29 @@ func TestRequestScopeLoggerCarriesFieldsOnce(t *testing.T) {
 	}
 }
 
+// TestProbesAreNotLogged pins probePath at the middleware seam: container
+// runtimes poll /healthz and /readyz continuously, so a start/finish pair per
+// probe would bury real traffic in the log. Ordinary requests keep theirs.
+func TestProbesAreNotLogged(t *testing.T) {
+	source := NewStaticSource(mustSnapshot(t, serverTestConfig))
+	logger, logs := mustLogger(t)
+	server := newTestServer(t, source, logger, nil)
+
+	for _, route := range []string{RouteHealthz, RouteReadyz} {
+		if recorder := perform(server, http.MethodGet, route, "", nil); recorder.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", route, recorder.Code)
+		}
+	}
+	if output := logs.String(); output != "" {
+		t.Fatalf("probe requests were logged:\n%s", output)
+	}
+
+	perform(server, http.MethodGet, "/not-a-route", "", nil)
+	if output := logs.String(); !strings.Contains(output, "request started") {
+		t.Fatalf("ordinary request was not logged:\n%s", output)
+	}
+}
+
 func TestStatusWriterPreservesFlusher(t *testing.T) {
 	tracking := newFlushTrackingWriter()
 	wrapped, capture := newStatusWriter(tracking)

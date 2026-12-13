@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+## [0.2.2] - 2026-12-13
+
+### Fixed
+
+- **Health probe log noise**: `/healthz` and `/readyz` requests are no longer logged by the request middleware, and the compose healthcheck interval drops from 10s to 30s (matching the image's own `HEALTHCHECK`). Docker polls the liveness probe continuously for the life of the container, so the old start/finish pair per probe dominated the log (~17k lines/day) without carrying operational signal; probe health stays visible through the container health status and metrics. Ordinary routes keep their request records.
+
 ## [0.2.1] - 2026-12-11
 
 ### Fixed
