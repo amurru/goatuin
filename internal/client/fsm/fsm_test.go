@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/amurru/goatuin/internal/client/conversation"
+	"github.com/amurru/goatuin/internal/client/permissions"
 	"github.com/amurru/goatuin/internal/protocol/wire"
 )
 
@@ -36,6 +37,8 @@ func (t fakeTool) ShellTimeout() (time.Duration, bool) {
 	}
 	return *t.shell, true
 }
+func (t fakeTool) MatchesRule(rule permissions.Rule) bool     { return true }
+func (t fakeTool) AllCoveredBy(rules []permissions.Rule) bool { return len(rules) > 0 }
 
 type fakeRegistry struct{}
 

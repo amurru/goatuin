@@ -18,8 +18,12 @@ import (
 
 	"github.com/amurru/goatuin/internal/client/aiclient"
 	clientcontext "github.com/amurru/goatuin/internal/client/context"
+	"github.com/amurru/goatuin/internal/client/editpermissions"
+	"github.com/amurru/goatuin/internal/client/filetracker"
 	"github.com/amurru/goatuin/internal/client/fsm"
+	"github.com/amurru/goatuin/internal/client/permissions"
 	"github.com/amurru/goatuin/internal/client/session"
+	"github.com/amurru/goatuin/internal/client/tools"
 	"github.com/amurru/goatuin/internal/protocol/uuid"
 )
 
@@ -50,6 +54,18 @@ type Config struct {
 	AITomlPath      string
 	Yolo            bool
 	HistoryToolHint bool
+
+	// Resolver checks permission rule files. Nil asks for everything.
+	Resolver *permissions.Resolver
+	// EditPermissions caches session-scoped file grants. Nil disables them.
+	EditPermissions *editpermissions.Cache
+	// ProjectRoot anchors the project permissions file (VCS root or cwd).
+	ProjectRoot string
+	// GlobalPermissionsFile is ~/.atuin/permissions.ai.toml.
+	GlobalPermissionsFile string
+	// Executor runs the client tools. Nil answers every tool call with an
+	// error result.
+	Executor *tools.Executor
 }
 
 // App drives one FSM over one API/session pair.
@@ -69,6 +85,9 @@ type App struct {
 	streamCancel context.CancelFunc
 	exitAction   fsm.ExitAction
 	exitCommand  string
+	// toolInterrupts are the abort channels of running tools, keyed by tool
+	// ID and touched only from the event loop.
+	toolInterrupts map[string]chan struct{}
 }
 
 // New builds an App. The caller calls Start before Send/Pump.
@@ -81,6 +100,7 @@ func (a *App) Start(ctx context.Context) {
 	a.ctx, a.cancel = context.WithCancel(ctx)
 	a.events = make(chan fsm.Event, 128)
 	a.idle = make(chan struct{}, 1)
+	a.toolInterrupts = map[string]chan struct{}{}
 }
 
 // Close releases the loop resources.
@@ -147,6 +167,18 @@ func (a *App) execute(effect fsm.Effect) {
 				a.logf("persist server session id failed: %v", err)
 			}
 		}
+		// Per-branch session state rides the event log's head, so another
+		// terminal on a different branch does not inherit it.
+		if a.Config.Executor != nil && a.Config.Executor.FileTracker != nil {
+			if data, err := a.Config.Executor.FileTracker.ToJSON(); err == nil {
+				_ = a.Sessions.SetBranchMetadata(a.ctx, filetracker.MetadataKey, data)
+			}
+		}
+		if a.Config.EditPermissions != nil {
+			if data, err := a.Config.EditPermissions.ToJSON(); err == nil {
+				_ = a.Sessions.SetBranchMetadata(a.ctx, editpermissions.MetadataKey, data)
+			}
+		}
 	case fsm.TurnEnded:
 		a.UI.TurnEnded()
 		select {
@@ -164,11 +196,24 @@ func (a *App) execute(effect fsm.Effect) {
 	case fsm.ExecuteTool:
 		a.executeTool(typed)
 	case fsm.AbortTool:
-		// Tool execution lands in C2; nothing to abort yet.
+		if interrupt, ok := a.toolInterrupts[typed.ToolID]; ok {
+			close(interrupt)
+			delete(a.toolInterrupts, typed.ToolID)
+		}
 	case fsm.CacheSessionGrant:
-		// Session grants land with the permission files in C2.
+		if a.Config.EditPermissions != nil {
+			a.Config.EditPermissions.Grant(typed.Path)
+		}
 	case fsm.WritePermissionRule:
-		// The rule writer lands in C2.
+		path := a.Config.GlobalPermissionsFile
+		if typed.Target == fsm.PermissionProject {
+			path = permissions.ProjectPermissionsPath(a.Config.ProjectRoot)
+		}
+		if path != "" {
+			if err := permissions.WriteRule(path, typed.Rule, typed.Disposition); err != nil {
+				a.logf("write permission rule failed: %v", err)
+			}
+		}
 	case fsm.LoadSkill:
 		// Skills land in C5; answer so the FSM does not wait forever.
 		a.Send(fsm.SkillLoaded{
@@ -276,13 +321,34 @@ func (a *App) scheduleTimeout(effect fsm.ScheduleTimeout) {
 	})
 }
 
-// checkPermission resolves a tool call. Permission rule files land in C2; for
-// now a call is auto-allowed by yolo and otherwise asked.
+// checkPermission resolves a tool call through the rule files, the session
+// grants, and finally the user.
 func (a *App) checkPermission(effect fsm.CheckPermission) {
+	verdict := permissions.CheckAsk
+	if a.Config.Resolver != nil {
+		verdict = a.Config.Resolver.Check(effect.Tool)
+	}
+
+	switch verdict {
+	case permissions.CheckAllowed:
+		a.Send(fsm.PermissionResolved{ToolID: effect.ToolID, Response: fsm.ResponseAllowed})
+		return
+	case permissions.CheckDenied:
+		a.Send(fsm.PermissionResolved{ToolID: effect.ToolID, Response: fsm.ResponseDenied})
+		return
+	}
+
 	if a.Config.Yolo {
 		a.Send(fsm.PermissionResolved{ToolID: effect.ToolID, Response: fsm.ResponseAllowed})
 		return
 	}
+	if a.Config.EditPermissions != nil {
+		if path, ok := effect.Tool.ResolvedFilePath(); ok && a.Config.EditPermissions.HasValidGrant(path) {
+			a.Send(fsm.PermissionResolved{ToolID: effect.ToolID, Response: fsm.ResponseSessionGranted})
+			return
+		}
+	}
+
 	a.Send(fsm.PermissionResolved{ToolID: effect.ToolID, Response: fsm.ResponseAsk})
 	choice := a.UI.AskPermission(effect.Tool)
 	a.Send(fsm.PermissionUserChoice{ToolID: effect.ToolID, Choice: choice})
@@ -298,8 +364,24 @@ func (unavailableOutcome) IsError() bool     { return true }
 func (unavailableOutcome) Interrupted() bool { return false }
 
 func (a *App) executeTool(effect fsm.ExecuteTool) {
-	// Tool executors land in C2. Answer the call so the turn can continue.
-	a.Send(fsm.ToolExecutionDone{ToolID: effect.ToolID, Outcome: unavailableOutcome{}})
+	if a.Config.Executor == nil {
+		a.Send(fsm.ToolExecutionDone{ToolID: effect.ToolID, Outcome: unavailableOutcome{}})
+		return
+	}
+	interrupt := make(chan struct{})
+	a.toolInterrupts[effect.ToolID] = interrupt
+	executor := a.Config.Executor
+	toolID := effect.ToolID
+	tool := effect.Tool
+	go func() {
+		outcome, preview := executor.Execute(a.ctx, tool,
+			func(lines []string) {
+				a.Send(fsm.ToolPreviewUpdate{ToolID: toolID, Lines: lines})
+			},
+			interrupt,
+		)
+		a.Send(fsm.ToolExecutionDone{ToolID: toolID, Outcome: outcome, Preview: preview})
+	}()
 }
 
 func (a *App) fetchModels() {

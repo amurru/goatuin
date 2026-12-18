@@ -526,3 +526,29 @@ rule files are C2: until then a client tool call is answered with an error
 result, and the permission prompt is a y/a/p/g/n question. The FSM is
 independent of the tools package through the `ToolRegistry`, `ToolCall` and
 `ToolOutcome` interfaces.
+
+### 2026-12-18 - C2 tools, permissions and execution
+
+| Spec | Status |
+|---|---|
+| C2-01 | Done: six client calls, strict parsing, unknown tool error results |
+| C2-02 | Done: read_file with offset/limit, directory listing, size cap |
+| C2-03 | Done: edit_file with freshness, uniqueness, atomic write, snapshot |
+| C2-04 | Done: write_file with overwrite and freshness rules |
+| C2-05 | Done: shell execution in its own process group, group kill on interrupt, 50ms preview ticks, tail-capped capture, ANSI rendering |
+| C2-06 | Done: atuin_history over the real history DB, fuzzy top-up, hints and truncation notices |
+| C2-07 | Done: load_skill through an injected loader |
+| C2-08 | Done: rule files, walker (deepest first, global last), checker priority ask > deny > allow; a malformed file fails closed to Ask |
+| C2-09 | Done: mvdan POSIX parsing, fish tokenizer, conservative fallback, scope matching |
+| C2-10 | Done: comment-preserving rule writer, project scope detection |
+| C2-11 | Done: session grants, edit-permission cache, file read tracker |
+| C2-12 | Done: per-session snapshot store and atomic writes |
+| C2-13 | Done in C1: dangerous suggest_command confirmation |
+| C2-14 | Done: exec allowlist is now two packages (ADR 0020) |
+
+The driver now resolves permissions through the rule files, asks the user
+when no rule matches, runs tools asynchronously (so a timeout or interrupt
+can abort a running command), merges previews, and persists the file tracker
+and edit cache as branch metadata. Remaining upstream test-parity work is
+tracked under C6-01. ADRs 0019 (shell parser) and 0020 (client execution)
+record the two boundary decisions.

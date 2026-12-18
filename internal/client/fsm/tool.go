@@ -3,6 +3,8 @@ package fsm
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/amurru/goatuin/internal/client/permissions"
 )
 
 // ToolKind classifies a wire tool name.
@@ -41,6 +43,10 @@ type ToolCall interface {
 	ResolvedFilePath() (string, bool)
 	// ShellTimeout reports the execution timeout for shell calls.
 	ShellTimeout() (time.Duration, bool)
+	// MatchesRule reports whether one permission rule names this call.
+	MatchesRule(rule permissions.Rule) bool
+	// AllCoveredBy reports whether the rule set covers every part of the call.
+	AllCoveredBy(rules []permissions.Rule) bool
 }
 
 // ToolOutcome is a finished tool's result, as the FSM needs it.

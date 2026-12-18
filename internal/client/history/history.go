@@ -126,6 +126,39 @@ const (
 	Workspace
 )
 
+// FilterModeFromString maps the tool's filter name to a mode. Unknown names
+// have already been rejected by the caller; they decay to Global.
+func FilterModeFromString(value string) FilterMode {
+	switch value {
+	case "host":
+		return Host
+	case "session":
+		return Session
+	case "directory":
+		return Directory
+	case "workspace":
+		return Workspace
+	default:
+		return Global
+	}
+}
+
+// FilterModeName is the wire name of a filter mode.
+func FilterModeName(mode FilterMode) string {
+	switch mode {
+	case Host:
+		return "host"
+	case Session:
+		return "session"
+	case Directory:
+		return "directory"
+	case Workspace:
+		return "workspace"
+	default:
+		return "global"
+	}
+}
+
 // Context is where a search runs from; the narrower filter modes scope to it.
 type Context struct {
 	// Session is $ATUIN_SESSION, empty outside a shell Atuin hooks.

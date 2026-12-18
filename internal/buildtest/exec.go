@@ -23,6 +23,11 @@ import (
 // internal/config/secrets.go (blueprint 3.14/D29).
 const AllowedExecPackage = "internal/config"
 
+// AllowedClientExecPackage is the client's tool executor: running shell
+// commands is a product feature there, gated by the permission resolver
+// (docs/CLIENT-PORT-PLAN.md D6).
+const AllowedClientExecPackage = "internal/client/tools"
+
 // Violation describes one breach of the execution-confinement rule.
 type Violation struct {
 	// Package is the module-relative package path that contains the breach.
@@ -43,8 +48,8 @@ type Violation struct {
 // it names the offending package and cites the rule.
 func (v Violation) Error() string {
 	return fmt.Sprintf(
-		"package %s %s %s; process execution is confined to %s per 3.14/D29 - see docs/BLUEPRINT.md (at %s:%d)",
-		v.Package, v.Verb, v.Target, AllowedExecPackage, v.File, v.Line,
+		"package %s %s %s; process execution is confined to %s, %s per 3.14/D29 - see docs/BLUEPRINT.md (at %s:%d)",
+		v.Package, v.Verb, v.Target, AllowedExecPackage, AllowedClientExecPackage, v.File, v.Line,
 	)
 }
 
@@ -338,7 +343,7 @@ func identInList(id *ast.Ident, list []*ast.Ident) bool {
 }
 
 func isAllowedPackage(relDir string) bool {
-	return relDir == AllowedExecPackage
+	return relDir == AllowedExecPackage || relDir == AllowedClientExecPackage
 }
 
 func skipDirectory(name string) bool {

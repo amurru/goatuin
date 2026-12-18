@@ -142,7 +142,7 @@ func sortedKeys(set map[string]bool) []string {
 	return keys
 }
 
-// TestExecutionConfinementAllowsInternalConfig proves the single allowlisted
+// TestExecutionConfinementAllowsInternalConfig proves the server's allowlisted
 // package is exempt, including when it imports os/exec.
 func TestExecutionConfinementAllowsInternalConfig(t *testing.T) {
 	root := t.TempDir()
@@ -152,6 +152,24 @@ func TestExecutionConfinementAllowsInternalConfig(t *testing.T) {
 
 	if err := Check(root); err != nil {
 		t.Fatalf("Check() reported the allowlisted package: %v", err)
+	}
+}
+
+// TestExecutionConfinementAllowsClientTools proves the client's tool executor
+// is the second allowlisted package, and that no other client package is.
+func TestExecutionConfinementAllowsClientTools(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "go.mod"), "module example.com/staged\n\ngo 1.25\n")
+	writeTestFile(t, filepath.Join(root, "internal", "client", "tools", "shell.go"),
+		"package tools\n\nimport \"os/exec\"\n\nvar _ = exec.Command\n")
+	if err := Check(root); err != nil {
+		t.Fatalf("Check() reported the allowlisted client package: %v", err)
+	}
+
+	writeTestFile(t, filepath.Join(root, "internal", "client", "fsm", "fsm.go"),
+		"package fsm\n\nimport \"os/exec\"\n\nvar _ = exec.Command\n")
+	if err := Check(root); err == nil {
+		t.Fatal("Check() accepted os/exec outside the allowlist")
 	}
 }
 

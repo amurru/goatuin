@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -147,6 +149,50 @@ func TestInlineChatsWithServer(t *testing.T) {
 	}
 	if !strings.Contains(requestBody, `"content":"hello"`) || !strings.Contains(requestBody, `"invocation_id":`) {
 		t.Fatalf("request = %s", requestBody)
+	}
+}
+
+// TestInlineRunsAClientTool drives the C2 loop end to end: the server asks for
+// read_file, the client asks the user, executes it, and sends the result back
+// on the continuation request.
+func TestInlineRunsAClientTool(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ATUIN_HOME", home)
+	t.Chdir(home)
+
+	target := filepath.Join(home, "hello.txt")
+	if err := os.WriteFile(target, []byte("file body\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	requests := 0
+	var secondRequest string
+	input, _ := json.Marshal(map[string]any{"file_path": target})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		body, _ := io.ReadAll(r.Body)
+		if requests == 1 {
+			fmt.Fprintf(w, "event: tool_call\ndata: {\"id\":\"c1\",\"name\":\"read_file\",\"input\":%s}\n\n", input)
+			io.WriteString(w, "event: done\ndata: {\"session_id\":\"sid\"}\n\n")
+			return
+		}
+		secondRequest = string(body)
+		io.WriteString(w, "event: text\ndata: {\"content\":\"all done\"}\n\n")
+		io.WriteString(w, "event: done\ndata: {\"session_id\":\"sid\"}\n\n")
+	}))
+	defer server.Close()
+
+	useSettings(t, fakeSettings(t, server.URL))
+	// "y" allows the tool; the file content comes back in the continuation.
+	code, stdout, stderr := runInlineTest("please read\ny\nexit\n")
+	if code != 0 {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	if !strings.Contains(stdout, "all done") {
+		t.Fatalf("stdout = %q", stdout)
+	}
+	if !strings.Contains(secondRequest, `"type":"tool_result"`) || !strings.Contains(secondRequest, "file body") {
+		t.Fatalf("second request = %s", secondRequest)
 	}
 }
 

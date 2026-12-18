@@ -12,16 +12,22 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/amurru/goatuin/internal/client/aiclient"
 	clientcontext "github.com/amurru/goatuin/internal/client/context"
 	"github.com/amurru/goatuin/internal/client/conversation"
 	"github.com/amurru/goatuin/internal/client/driver"
+	"github.com/amurru/goatuin/internal/client/editpermissions"
+	"github.com/amurru/goatuin/internal/client/filetracker"
 	"github.com/amurru/goatuin/internal/client/fsm"
 	"github.com/amurru/goatuin/internal/client/history"
+	"github.com/amurru/goatuin/internal/client/permissions"
 	"github.com/amurru/goatuin/internal/client/session"
 	"github.com/amurru/goatuin/internal/client/settings"
+	"github.com/amurru/goatuin/internal/client/snapshots"
+	"github.com/amurru/goatuin/internal/client/tools"
 	"github.com/amurru/goatuin/internal/client/vcs"
 )
 
@@ -134,9 +140,14 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	// Client capabilities: only the ones this build can honor. Tool
-	// capabilities join in C2.
-	capabilities := []string{"client_invocations"}
+	// Client capabilities: only the ones this build can honor, gated by the
+	// settings and by whether Atuin's history database opened.
+	capabilityEnabled := func(value *bool) bool { return value == nil || *value }
+	capabilities := tools.CapabilityStrings(
+		capabilityEnabled(loaded.AI.Capabilities.EnableHistorySearch) && historyDB != nil,
+		capabilityEnabled(loaded.AI.Capabilities.EnableFileTools),
+		capabilityEnabled(loaded.AI.Capabilities.EnableCommandExecution),
+	)
 
 	var manager *session.Manager
 	var machine *fsm.AgentFsm
@@ -173,6 +184,8 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		machine = fsm.New(capabilities, manager.InvocationID())
 	}
 
+	machine.Registry = tools.Registry{}
+
 	// The model is read once at startup; /model can change it later.
 	if loaded.AI.Model != nil {
 		if trimmed := trimSpace(*loaded.AI.Model); trimmed != "" {
@@ -180,18 +193,56 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
+	// --- Tool executor and permission state ---
+	fileTracker := &filetracker.Tracker{}
+	editCache := &editpermissions.Cache{}
+	if machine.Ctx.IsResumed {
+		if raw, ok, err := manager.GetBranchMetadata(ctx, filetracker.MetadataKey); err == nil && ok {
+			if restored, err := filetracker.FromJSON(raw); err == nil {
+				fileTracker = restored
+			}
+		}
+		if raw, ok, err := manager.GetBranchMetadata(ctx, editpermissions.MetadataKey); err == nil && ok {
+			if restored, err := editpermissions.FromJSON(raw); err == nil {
+				editCache = restored
+			}
+		}
+	}
+
+	var snapshotStore *snapshots.Store
+	if store, err := snapshots.Open(filepath.Join(snapshotsDir(loaded.DataDir), manager.SessionID())); err == nil {
+		snapshotStore = store
+	}
+
+	globalPermissions, _ := permissions.GlobalPermissionsPath()
+	projectRoot := cwd
+	if vcsRootPtr != nil {
+		projectRoot = *vcsRootPtr
+	}
+	resolver := permissions.NewResolver(cwd, globalPermissions)
+	executor := &tools.Executor{
+		FileTracker: fileTracker,
+		Snapshot:    snapshotStore,
+		History:     historyDB,
+	}
+
 	reader := bufio.NewReader(stdin)
 	ui := newPlainUI(reader, stdout, *hook)
 
 	api := &aiclient.Client{Endpoint: endpoint, Token: token}
 	app := driver.New(machine, api, manager, driver.Config{
-		Endpoint:      endpoint,
-		Token:         token,
-		SendCwd:       sendCwd,
-		LastCommand:   lastCommand,
-		ClientContext: clientcontext.Detect(),
-		AITomlPath:    loaded.ConfigPath,
-		Yolo:          loaded.AI.Yolo,
+		Endpoint:              endpoint,
+		Token:                 token,
+		SendCwd:               sendCwd,
+		LastCommand:           lastCommand,
+		ClientContext:         clientcontext.Detect(),
+		AITomlPath:            loaded.ConfigPath,
+		Yolo:                  loaded.AI.Yolo,
+		Resolver:              resolver,
+		EditPermissions:       editCache,
+		ProjectRoot:           projectRoot,
+		GlobalPermissionsFile: globalPermissions,
+		Executor:              executor,
 	}, ui)
 	app.Log = logWriter
 	app.Start(ctx)
@@ -248,6 +299,24 @@ func emitShellResult(hook bool, action fsm.ExitAction, command string, stdout, s
 	case fsm.ExitExecute, fsm.ExitInsert:
 		fmt.Fprintln(stdout, command)
 	}
+}
+
+// snapshotsDir is where AI backups live: the data directory's ai/snapshots,
+// or the legacy location when the new one does not exist yet and ATUIN_HOME
+// is unset.
+func snapshotsDir(dataDir string) string {
+	path := filepath.Join(dataDir, "ai", "snapshots")
+	if _, err := os.Stat(path); os.IsNotExist(err) && os.Getenv("ATUIN_HOME") == "" {
+		if dirs, err := settings.FromEnv(); err == nil {
+			if legacy, err := dirs.LegacyDataDir(); err == nil {
+				legacyPath := filepath.Join(legacy, "ai", "snapshots")
+				if _, err := os.Stat(legacyPath); err == nil {
+					return legacyPath
+				}
+			}
+		}
+	}
+	return path
 }
 
 func trimSpace(value string) string {
