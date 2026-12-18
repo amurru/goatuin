@@ -4,11 +4,10 @@
 //
 //	atuin-ai init <zsh|bash|fish>
 //	atuin-ai inline [--verbose] [--api-endpoint URL] [--api-token TOKEN]
-//	                [--hook] [PROMPT]
+//	                [--hook] [--plain] [PROMPT]
 //
 // `init` prints the shell integration that binds `?` at an empty prompt.
-// `inline` starts the agent; in this milestone it validates its arguments and
-// settings but the agent loop is not wired yet.
+// `inline` starts the agent (see inline.go).
 package cli
 
 import (
@@ -16,7 +15,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/url"
+	"log/slog"
 	"os"
 
 	"github.com/amurru/goatuin/internal/client/logging"
@@ -44,7 +43,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	case "init":
 		return runInit(args[1:], stdout, stderr)
 	case "inline":
-		return runInline(args[1:], stdout, stderr)
+		return runInline(args[1:], os.Stdin, stdout, stderr)
 	case "-h", "--help", "help":
 		usage(stdout)
 		return 0
@@ -100,72 +99,22 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func runInline(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("inline", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-
-	verbose := fs.Bool("verbose", false, "enable verbose logging")
-	apiEndpoint := fs.String("api-endpoint", "", "custom API endpoint; defaults to `endpoint` in ai.toml")
-	apiToken := fs.String("api-token", "", "custom API token; defaults to `api_token` in ai.toml")
-	hook := fs.Bool("hook", false, "answer the shell widget on stderr")
-	fs.Usage = func() {
-		fmt.Fprintln(stderr, "usage: atuin-ai inline [OPTIONS] [PROMPT]")
-		fmt.Fprintln(stderr)
-		fmt.Fprintln(stderr, "Options:")
-		fs.PrintDefaults()
-	}
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
-	}
-	_ = hook
-	_ = apiToken
-	_ = fs.Arg(0)
-
-	loaded, err := loadSettings()
-	if err != nil {
-		fmt.Fprintf(stderr, "atuin-ai: %v\n", err)
-		return 1
-	}
-
-	endpoint := loaded.AI.Endpoint
-	if *apiEndpoint != "" {
-		parsed, err := url.Parse(*apiEndpoint)
-		if err != nil || !parsed.IsAbs() || parsed.Host == "" {
-			fmt.Fprintf(stderr, "atuin-ai: invalid --api-endpoint URL %q\n", *apiEndpoint)
-			return 2
-		}
-		endpoint = parsed
-	}
-	if endpoint == nil {
-		fmt.Fprintf(stderr, "atuin-ai: %v\n", settings.NoEndpointError(loaded.ConfigPath, loaded.Home))
-		return 1
-	}
-
-	closeLog := initLogging(*verbose, stderr)
-	defer closeLog()
-
-	fmt.Fprintln(stderr, "atuin-ai: the agent loop is not implemented yet in this milestone")
-	return 1
-}
-
 // initLogging opens the rotating log file. A failure to open it disables file
 // logging rather than failing the command, as upstream logs a warning and
-// continues. The returned function closes the writer.
-func initLogging(verbose bool, stderr io.Writer) func() {
+// continues. It returns the logger, the log writer (for the driver), and a
+// close function.
+func initLogging(verbose bool, stderr io.Writer) (*slog.Logger, io.Writer, func()) {
 	dirs, err := settings.FromEnv()
 	if err != nil {
-		return func() {}
+		return slog.New(slog.NewTextHandler(io.Discard, nil)), io.Discard, func() {}
 	}
 	logsDir, err := dirs.LogsDir()
 	if err != nil {
-		return func() {}
+		return slog.New(slog.NewTextHandler(io.Discard, nil)), io.Discard, func() {}
 	}
 	writer, err := logging.NewWriter(logsDir)
 	if err != nil {
-		return func() {}
+		return slog.New(slog.NewTextHandler(io.Discard, nil)), io.Discard, func() {}
 	}
 	var mirror io.Writer
 	if verbose {
@@ -173,5 +122,5 @@ func initLogging(verbose bool, stderr io.Writer) func() {
 	}
 	logger := logging.New(writer, mirror, logging.ParseLevel(os.Getenv("ATUIN_LOG")))
 	logger.Debug("atuin-ai starting", "version", version)
-	return func() { _ = writer.Close() }
+	return logger, writer, func() { _ = writer.Close() }
 }

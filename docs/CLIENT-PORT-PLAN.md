@@ -506,3 +506,23 @@ as data) and the `vcs` helper used by history and workspace scoping.
 Notes: `inline` validates its arguments and settings, then exits with a
 "not implemented yet" message; the agent loop is C1. ADR 0017 records the
 module layout and ADR 0010 carries the `net/http` allowlist amendment.
+
+### 2026-12-18 - C1 conversation loop
+
+| Spec | Status |
+|---|---|
+| C1-01 | Done: conversation events and API message projection (landed with C0-07) |
+| C1-02 | Done: context-window builder with frozen prefix + live tail |
+| C1-03 | Done: FSM core and helpers; ~45 upstream transition tests ported |
+| C1-04 | Done: tool manager lifecycle, interrupt reasons, preview merging |
+| C1-05 | Done: driver executing effects, stream bridge, timers, cancellation |
+| C1-06 | Done: session manager (persist, resume, archive, branch metadata); persistence is synchronous in the plain driver, not a separate actor, because the C1 driver is single-threaded |
+| C1-07 | Done: line-mode UI; `inline` runs it by default until the TUI, with a hidden `--plain` flag |
+| C1-08 | Done: resume by directory/VCS root/window, invocation boundary note, `/new` archive |
+
+`atuin-ai inline` now holds a real multi-turn conversation against goatuin
+(tested end to end with a fake server). Client tool execution and permission
+rule files are C2: until then a client tool call is answered with an error
+result, and the permission prompt is a y/a/p/g/n question. The FSM is
+independent of the tools package through the `ToolRegistry`, `ToolCall` and
+`ToolOutcome` interfaces.
