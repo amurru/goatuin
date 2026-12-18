@@ -552,3 +552,14 @@ can abort a running command), merges previews, and persists the file tracker
 and edit cache as branch metadata. Remaining upstream test-parity work is
 tracked under C6-01. ADRs 0019 (shell parser) and 0020 (client execution)
 record the two boundary decisions.
+
+### 2026-12-18 - C5 skills (pulled forward)
+
+C5-01, C5-02 and the registry half of C5-03 are done: walker, frontmatter,
+interpolation (with an injected command runner), budget packing, and lazy
+load with `$ARGUMENTS`. Wired into `inline` so `load_skill` works and skill
+summaries ride the chat request; a skill that embeds commands is confirmed
+before it runs them. The slash-command UI half of C5-03 and the `/model`
+flows stay with the TUI (C3). `gopkg.in/yaml.v3` was added for frontmatter
+(justified: SKILL.md headers are YAML, and a hand parser would silently
+misread user-authored files).

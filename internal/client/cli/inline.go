@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/amurru/goatuin/internal/client/aiclient"
@@ -26,6 +27,7 @@ import (
 	"github.com/amurru/goatuin/internal/client/permissions"
 	"github.com/amurru/goatuin/internal/client/session"
 	"github.com/amurru/goatuin/internal/client/settings"
+	"github.com/amurru/goatuin/internal/client/skills"
 	"github.com/amurru/goatuin/internal/client/snapshots"
 	"github.com/amurru/goatuin/internal/client/tools"
 	"github.com/amurru/goatuin/internal/client/vcs"
@@ -229,13 +231,36 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	reader := bufio.NewReader(stdin)
 	ui := newPlainUI(reader, stdout, *hook)
 
+	// --- Skills ---
+	clientContext := clientcontext.Detect()
+	skillRegistry := skills.Discover(projectRoot)
+	skillSummaries, skillOverflow := skillRegistry.ServerSkills()
+	wireSkills := make([]aiclient.SkillSummary, len(skillSummaries))
+	for i, summary := range skillSummaries {
+		wireSkills[i] = aiclient.SkillSummary{Name: summary.Name, Description: summary.Description}
+	}
+	executor.Skills = func(name string) (string, error) {
+		shell := "sh"
+		if clientContext.Shell != nil {
+			shell = *clientContext.Shell
+		}
+		if skillRegistry.RunsCommands(name) {
+			fmt.Fprintf(stdout, "\nSkill %q runs shell commands. Allow? [y/N]: ", name)
+			answer, ok := ui.readLine()
+			if !ok || !strings.HasPrefix(strings.ToLower(trimSpace(answer)), "y") {
+				return "", fmt.Errorf("skill %q not loaded: running its commands was declined", name)
+			}
+		}
+		return skillRegistry.Load(ctx, name, "", shell, executor.SkillRunner())
+	}
+
 	api := &aiclient.Client{Endpoint: endpoint, Token: token}
 	app := driver.New(machine, api, manager, driver.Config{
 		Endpoint:              endpoint,
 		Token:                 token,
 		SendCwd:               sendCwd,
 		LastCommand:           lastCommand,
-		ClientContext:         clientcontext.Detect(),
+		ClientContext:         clientContext,
 		AITomlPath:            loaded.ConfigPath,
 		Yolo:                  loaded.AI.Yolo,
 		Resolver:              resolver,
@@ -243,6 +268,8 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		ProjectRoot:           projectRoot,
 		GlobalPermissionsFile: globalPermissions,
 		Executor:              executor,
+		Skills:                wireSkills,
+		SkillsOverflow:        skillOverflow,
 	}, ui)
 	app.Log = logWriter
 	app.Start(ctx)
