@@ -308,6 +308,7 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			ResumeNotice:  resumeNotice,
 			Skills:        skillNames,
 			Tips:          tipRotation,
+			ProjectScope:  permissions.DetectProjectScope(vcsRootPtr, loaded.Home, cwd),
 			TipContext: tui.TipContext{
 				ModelSet:         machine.Ctx.Model != nil,
 				SendCwd:          sendCwd,

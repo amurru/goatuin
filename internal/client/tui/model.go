@@ -21,6 +21,7 @@ import (
 	"github.com/amurru/goatuin/internal/client/diff"
 	"github.com/amurru/goatuin/internal/client/driver"
 	"github.com/amurru/goatuin/internal/client/fsm"
+	"github.com/amurru/goatuin/internal/client/permissions"
 )
 
 // eventMsg delivers one FSM event from the driver's event channel.
@@ -36,16 +37,37 @@ type permissionPrompt struct {
 	cursor  int
 }
 
-// permissionOptions are the dialog choices, in display order.
-var permissionOptions = []struct {
-	label string
-	value fsm.PermissionChoice
-}{
-	{"Allow once", fsm.ChoiceAllow},
-	{"Allow for this session", fsm.ChoiceAllowForSession},
-	{"Always allow in project", fsm.ChoiceAlwaysAllowInProject},
-	{"Always allow globally", fsm.ChoiceAlwaysAllow},
-	{"Deny", fsm.ChoiceDeny},
+// permissionOption is one dialog choice.
+type permissionOption struct {
+	label  string
+	choice fsm.PermissionChoice
+}
+
+// permissionOptionsFor ports upstream's permission_options: file edits and
+// writes offer a session grant for the file; other tools offer a project rule
+// labelled by its scope, which is absent when the project root is home (a
+// project rule there would be global).
+func permissionOptionsFor(tool fsm.ToolCall, scope permissions.ProjectScope) []permissionOption {
+	if _, isFile := tool.ResolvedFilePath(); isFile && (tool.RuleName() == "Write") {
+		return []permissionOption{
+			{"Allow", fsm.ChoiceAllow},
+			{"Allow this file for this session", fsm.ChoiceAllowForSession},
+			{"Always allow", fsm.ChoiceAlwaysAllow},
+			{"Deny", fsm.ChoiceDeny},
+		}
+	}
+	options := []permissionOption{{"Allow", fsm.ChoiceAllow}}
+	switch scope {
+	case permissions.ScopeWorkspace:
+		options = append(options, permissionOption{"Always allow in this workspace", fsm.ChoiceAlwaysAllowInProject})
+	case permissions.ScopeDirectory:
+		options = append(options, permissionOption{"Always allow in this directory", fsm.ChoiceAlwaysAllowInProject})
+	}
+	options = append(options,
+		permissionOption{"Always allow", fsm.ChoiceAlwaysAllow},
+		permissionOption{"Deny", fsm.ChoiceDeny},
+	)
+	return options
 }
 
 // SlashCommand is one entry of the slash suggestion list.
@@ -68,6 +90,8 @@ type Options struct {
 	Tips *TipRotation
 	// TipContext gates tips on the session's state.
 	TipContext TipContext
+	// ProjectScope labels the project permission option (and hides it at home).
+	ProjectScope permissions.ProjectScope
 }
 
 // Model is the Bubble Tea model. It is also the driver's UI, so its callback
@@ -328,7 +352,7 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 			m.input.Reset()
 			return nil
 		}
-		return nil
+		return tea.Quit
 	case "enter":
 		if m.app != nil && m.app.Fsm.State.IsIdle() && m.app.Fsm.State.Confirmation != nil {
 			m.app.Send(fsm.ExecuteCommand{})
@@ -373,14 +397,18 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 
 func (m *Model) handlePermissionKey(key string) tea.Cmd {
 	prompt := m.permission
+	options := permissionOptionsFor(prompt.tool, m.options.ProjectScope)
 	switch key {
 	case "up", "k":
-		prompt.cursor = (prompt.cursor + len(permissionOptions) - 1) % len(permissionOptions)
+		prompt.cursor = (prompt.cursor + len(options) - 1) % len(options)
 	case "down", "j":
-		prompt.cursor = (prompt.cursor + 1) % len(permissionOptions)
+		prompt.cursor = (prompt.cursor + 1) % len(options)
 	case "enter":
+		if prompt.cursor >= len(options) {
+			prompt.cursor = len(options) - 1
+		}
 		m.permission = nil
-		prompt.respond(permissionOptions[prompt.cursor].value)
+		prompt.respond(options[prompt.cursor].choice)
 	case "esc":
 		m.permission = nil
 		prompt.respond(fsm.ChoiceDeny)
@@ -532,7 +560,7 @@ func (m *Model) renderPermission() string {
 	var builder strings.Builder
 	builder.WriteString(boldStyle.Render("Permission needed") + "\n")
 	builder.WriteString(fmt.Sprintf("%s wants to %s.\n\n", m.permission.tool.Name(), m.permission.tool.RuleName()))
-	for i, option := range permissionOptions {
+	for i, option := range permissionOptionsFor(m.permission.tool, m.options.ProjectScope) {
 		cursor := "  "
 		style := plainStyle
 		if i == m.permission.cursor {

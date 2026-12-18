@@ -607,9 +607,28 @@ full upstream test parity (C6-01), fuzz targets (C6-02), and the security review
   exec-permitted test package, which the current execution-confinement policy
   does not provide for test code. The TUI is covered by direct Update tests
   and golden frames; the shell protocol by scripted-stdin tests.
-- C6-01 **partial**: the major upstream suites are ported (settings, history,
-  sessions, permissions, skills, FSM, ANSI, diff, store, tool scope and shell
-  coverage); remaining are TUI component tests and scattered tool cases.
+- C6-01 **partial, with the remainder accounted for**:
+  - Ported: settings, history, sessions, permissions, skills, FSM, ANSI,
+    diff, store, tool scope/shell coverage, and the tool execution cases
+    (edit success/error/integration, write, interrupt, tail capture).
+  - TUI renderer/screen tests (tail/typing/streaming/tip/responded-line/
+    cancelled-turn/tips-disabled/permission-prompt/resume-notice): **not
+    portable** - they assert ratatui/eye-declare element trees and screen
+    strings. Counterpart: `TestGoldenViews` plus view smoke tests.
+  - TUI driver-loop tests (esc mid-stream, stream error retry, allow/deny a
+    shell call, Ctrl+C interrupt, finished shell releases Ctrl+C, allowed
+    read delivers the file, cancelled read): counterpart is the CLI
+    end-to-end suite (real driver against a fake server, including a client
+    tool round trip) and the FSM transition tests; the presentation layer is
+    pinned by the goldens.
+  - TUI behavior tests now ported: suggested-command Enter/Tab, typing
+    disarms execution, slash suggestions + Tab, Ctrl+J newline, recall with
+    draft restore, picker keys and typing isolation, permission cursor/deny,
+    the permission option matrix (scope labels, home hides the project
+    option, edit/write always offer the file-session grant), and editor
+    typing.
+  - `up_moves_the_cursor_before_it_recalls`: documented PB difference - this
+    port recalls on empty input rather than at cursor boundaries.
 - Module inventory: every upstream module now has a Go counterpart. The
   `ellipsis` helper was the last missing one (ported with new FitPrefix/
   FitSuffix/Width primitives in internal/protocol/text).

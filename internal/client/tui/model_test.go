@@ -140,13 +140,13 @@ func TestPermissionDialogKeys(t *testing.T) {
 	var answer fsm.PermissionChoice = -1
 	m := New(Options{})
 	m.permission = &permissionPrompt{
-		tool:    fakeTool{name: "read_file", rule: "Read"},
+		tool:    fakeTool{name: "execute_shell_command", rule: "Shell"},
 		respond: func(choice fsm.PermissionChoice) { answer = choice },
 	}
 
 	m.handleKey(key(tea.KeyDown))
 	m.handleKey(key(tea.KeyEnter))
-	if answer != fsm.ChoiceAllowForSession {
+	if answer != fsm.ChoiceAlwaysAllowInProject {
 		t.Fatalf("answer = %v", answer)
 	}
 	if m.permission != nil {
@@ -198,5 +198,194 @@ func TestViewSmoke(t *testing.T) {
 	view := m.View()
 	if view.Content == "" {
 		t.Fatal("empty view")
+	}
+}
+
+// TestPermissionOptionsMatrix ports the upstream view tests: the project
+// option is labelled by scope and absent at home; edit/write tools offer the
+// file-session grant instead, in every scope.
+func TestPermissionOptionsMatrix(t *testing.T) {
+	shell := fakeTool{name: "execute_shell_command", rule: "Shell"}
+	cases := map[string]struct {
+		scope     permissions.ProjectScope
+		wantLabel string
+	}{
+		"workspace": {permissions.ScopeWorkspace, "Always allow in this workspace"},
+		"directory": {permissions.ScopeDirectory, "Always allow in this directory"},
+		"home":      {permissions.ScopeHome, ""},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			options := permissionOptionsFor(shell, tc.scope)
+			var projectLabels []string
+			var all []string
+			for _, option := range options {
+				all = append(all, option.label)
+				if option.choice == fsm.ChoiceAlwaysAllowInProject {
+					projectLabels = append(projectLabels, option.label)
+				}
+			}
+			if len(projectLabels) != boolToCount(tc.wantLabel != "") {
+				t.Fatalf("project options = %v, want %q", projectLabels, tc.wantLabel)
+			}
+			if tc.wantLabel != "" && projectLabels[0] != tc.wantLabel {
+				t.Fatalf("project label = %q, want %q", projectLabels[0], tc.wantLabel)
+			}
+			for _, label := range []string{"Allow", "Always allow", "Deny"} {
+				if !contains(all, label) {
+					t.Errorf("missing %q in %v", label, all)
+				}
+			}
+		})
+	}
+
+	for _, scope := range []permissions.ProjectScope{permissions.ScopeWorkspace, permissions.ScopeDirectory, permissions.ScopeHome} {
+		write := fakeFileTool{name: "write_file", rule: "Write", path: "/tmp/file"}
+		var labels []string
+		for _, option := range permissionOptionsFor(write, scope) {
+			labels = append(labels, option.label)
+		}
+		want := []string{"Allow", "Allow this file for this session", "Always allow", "Deny"}
+		if len(labels) != len(want) {
+			t.Fatalf("scope %v labels = %v", scope, labels)
+		}
+		for i := range want {
+			if labels[i] != want[i] {
+				t.Fatalf("scope %v labels = %v, want %v", scope, labels, want)
+			}
+		}
+	}
+}
+
+func boolToCount(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
+}
+
+func contains(values []string, value string) bool {
+	for _, candidate := range values {
+		if candidate == value {
+			return true
+		}
+	}
+	return false
+}
+
+type fakeFileTool struct {
+	name, rule, path string
+}
+
+func (f fakeFileTool) Name() string                         { return f.name }
+func (f fakeFileTool) Capability() string                   { return "" }
+func (f fakeFileTool) RuleName() string                     { return f.rule }
+func (f fakeFileTool) ResolvedFilePath() (string, bool)     { return f.path, true }
+func (f fakeFileTool) ShellTimeout() (time.Duration, bool)  { return 0, false }
+func (f fakeFileTool) MatchesRule(permissions.Rule) bool    { return true }
+func (f fakeFileTool) AllCoveredBy([]permissions.Rule) bool { return true }
+
+func TestTypingRendersInEditor(t *testing.T) {
+	m := New(Options{})
+	m.input.Focus()
+	m.handleKey(tea.KeyPressMsg(tea.Key{Code: 'a', Text: "a"}))
+	if m.input.Value() != "a" {
+		t.Fatalf("input = %q", m.input.Value())
+	}
+}
+
+func TestCtrlJInsertsNewline(t *testing.T) {
+	m := New(Options{})
+	m.input.SetValue("one")
+	m.handleKey(ctrl('j'))
+	if m.input.Value() != "one\n" {
+		t.Fatalf("input = %q", m.input.Value())
+	}
+}
+
+func TestSlashSuggestionsAndTabAccept(t *testing.T) {
+	m := modelWithInput("/mo")
+	m.handleKey(key(tea.KeyTab))
+	if m.input.Value() != "/model " {
+		t.Fatalf("input = %q", m.input.Value())
+	}
+}
+
+func TestTypingDoesNotReachEditorWhilePicking(t *testing.T) {
+	machine := fsm.New(nil, "inv")
+	machine.Ctx.ModelPicker = &fsm.ModelPicker{List: &wire.ModelList{}}
+	m := New(Options{})
+	m.app = &driver.App{Fsm: machine}
+	m.handleKey(tea.KeyPressMsg(tea.Key{Code: 'a', Text: "a"}))
+	if m.input.Value() != "" {
+		t.Fatalf("input = %q", m.input.Value())
+	}
+}
+
+// suggestionModel builds a Model over an FSM holding a suggested command.
+func suggestionModel(t *testing.T) (*Model, *driver.App) {
+	t.Helper()
+	machine := fsm.New(nil, "inv")
+	machine.Ctx.Events = append(machine.Ctx.Events, conversation.ToolCall{
+		ID: "s", Name: "suggest_command", Input: []byte(`{"command":"ls -la"}`),
+	})
+	app := &driver.App{Fsm: machine}
+	app.Start(context.Background())
+	t.Cleanup(app.Close)
+
+	m := New(Options{})
+	m.app = app
+	m.input.Focus()
+	return m, app
+}
+
+// drain handles the queued event as the running Bubble Tea loop would.
+func drain(t *testing.T, app *driver.App) {
+	t.Helper()
+	select {
+	case event := <-app.Events():
+		app.HandleEvent(event)
+	default:
+		t.Fatal("no queued event")
+	}
+}
+
+func TestSuggestedCommandKey(t *testing.T) {
+	cases := map[string]struct {
+		code        rune
+		wantAction  fsm.ExitAction
+		wantCommand string
+	}{
+		"blank enter executes": {tea.KeyEnter, fsm.ExitExecute, "ls -la"},
+		"tab inserts":          {tea.KeyTab, fsm.ExitInsert, "ls -la"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			m, app := suggestionModel(t)
+			m.handleKey(key(tc.code))
+			drain(t, app)
+			if !app.Exited() || app.ExitAction() != tc.wantAction || app.ExitCommand() != tc.wantCommand {
+				t.Fatalf("exited=%v action=%v command=%q", app.Exited(), app.ExitAction(), app.ExitCommand())
+			}
+		})
+	}
+}
+
+func TestTypingDisarmsCommandExecution(t *testing.T) {
+	m, app := suggestionModel(t)
+	m.input.SetValue("new question")
+	m.handleKey(key(tea.KeyEnter))
+
+	// Enter with text submits a message instead of executing the suggestion.
+	select {
+	case event := <-app.Events():
+		if _, ok := event.(fsm.UserSubmit); !ok {
+			t.Fatalf("event = %#v", event)
+		}
+	default:
+		t.Fatal("no queued event")
+	}
+	if app.Exited() {
+		t.Fatal("typed Enter executed the suggestion")
 	}
 }
