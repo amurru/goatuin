@@ -11,30 +11,37 @@
   interface.
 </p>
 
-**Status: P4 live - v1 complete.** The protocol core, the live server and
-engine completion, persistence, the admin UI, and packaging are implemented,
-reviewed, and tested end to end - including against the real `atuin` CLI
-(`atuin ai inline --api-endpoint http://localhost:8080` streams turns from a
-local Ollama model through goatuin). Multiturn continuation, safety
-escalation, hostile-stream robustness, fixture replay, the Responses adapter,
-live web tools, SQLite storage, admin authentication with
-dashboard/inspector/config editor/playground, `/metrics`
+**Status: P4 live - v1 complete, plus the completed `atuin-ai` client port
+(C0-C6).** The protocol core, the live server and engine completion,
+persistence, the admin UI, and packaging are implemented, reviewed, and
+tested end to end. The client half - the shell agent Atuin removed from its
+CLI in 18.25 - is ported too: the inline TUI, the six client tools behind
+permission rules, history search, skills, session resume and the shell
+widgets, with a pty-driven end-to-end test. The server was validated against
+the real Atuin client of its day (`atuin ai inline --api-endpoint
+http://localhost:8080` in Atuin 18.24; the agent is now the standalone
+`atuin-ai`), streaming turns from a local Ollama model through goatuin.
+Multiturn continuation, safety escalation, hostile-stream robustness, fixture
+replay, the Responses adapter, live web tools, SQLite storage, admin
+authentication with dashboard/inspector/config editor/playground, `/metrics`
 (admin-session-gated), and the container/release pipeline (Dockerfile,
-compose, multi-arch GHCR images, linux binaries) are shipped.
+compose, multi-arch GHCR images, linux binaries for both executables) are
+shipped.
 
 ## Credit
 
 goatuin is a clean-room behavioral port of the [Atuin](https://atuin.sh) AI
-server. The system prompt text, tool definitions and schemas, wire protocol,
-routing, and configuration shape are derived from the original work:
+server and its shell agent. The system prompt text, tool definitions and
+schemas, wire protocol, routing, and configuration shape are derived from the
+original work:
 
 - [`atuinsh/atuin-ai-core@v0.4.0`](https://github.com/atuinsh/atuin-ai-core) -
   the Gleam engine: prompt, tools, capabilities, engine FSMs, provider
   encoding, and the recorded OpenRouter fixtures (copied verbatim as the
   decoder oracle).
 - [`atuinsh/atuin-ai`](https://github.com/atuinsh/atuin-ai) - the Elixir
-  server (routes, TOML shape, boot validation) and the Rust client wire
-  consumption.
+  server (routes, TOML shape, boot validation) and the Rust client, which is
+  the shell agent ported to Go here (see `docs/CLIENT.md`).
 
 Upstream copyright and license terms are retained; see [`NOTICE`](NOTICE).
 goatuin itself is Apache-2.0 ([`LICENSE`](LICENSE)). Where the reference is
@@ -48,6 +55,8 @@ tests - **not differentially tested against the running original**. The
 `/v1/responses` adapter is *documented-shape conformance* (the reference has
 no such adapter and no captures exist), and the web tools have
 *canned-fixture coverage* (live Brave/Firecrawl drift is out of scope). The
+client port uses the same labels, with its own divergences listed in the same
+document. The
 labels are defined in [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).
 
 ## Quickstart
@@ -82,10 +91,14 @@ Run it (keep this terminal open), then point the client at it:
 ```sh
 ./goatuin -config goatuin.toml
 curl -s http://localhost:8080/healthz            # -> ok
-atuin ai inline --api-endpoint http://localhost:8080
+atuin-ai inline --api-endpoint http://localhost:8080
 ```
 
-Or make it permanent in `~/.config/atuin/ai.toml` (top-level keys, no header):
+The old `atuin ai` subcommand was removed from Atuin in 18.25; `atuin-ai` is
+the standalone agent (built from this tree below, or upstream's Rust client).
+
+Or make it permanent in `~/.atuin/ai.toml` (top-level keys, no header; the
+legacy `~/.config/atuin/ai.toml` is also read when it exists):
 
 ```toml
 endpoint = "http://localhost:8080"
@@ -124,7 +137,7 @@ docker compose -f docker-compose.ghcr.yml up -d
 curl -s http://127.0.0.1:8080/healthz
 ```
 
-## What works today (shipped: P0 + P1 + P2 + P3 + P4)
+## What works today (server: P0-P4; client: C0-C6)
 
 - **Wire parity** - chat turns, tool calls/results, streaming SSE, session
   IDs, capabilities, model catalog, and the complete pre-stream error table,
@@ -149,11 +162,18 @@ curl -s http://127.0.0.1:8080/healthz
   scrubber on every record.
 - **Mechanical guardrails** - `net/http` allowlist and exec-confinement
   checks run under plain `go test` and `make lint`.
+- **Shell agent (`atuin-ai`)** - the second binary: the inline TUI and a
+  `--plain` line mode, the six client tools gated by `permissions.ai.toml`
+  rule files, read-only Atuin history search, skills with `$ARGUMENTS` and
+  `!`command`` interpolation, session resume with branch metadata,
+  zsh/bash/fish `?` widgets, daily-rotating private logs, and pty-driven
+  end-to-end tests. See [`docs/CLIENT.md`](docs/CLIENT.md).
 - **Packaging and release** - multi-stage static Dockerfile (scratch,
   non-root, no shell, healthcheck helper), docker-compose with an optional
-  Ollama profile, CI (vet/test/race/lint/changelog/build), and tag releases:
-  linux amd64/arm64 binaries with sha256 checksums, a multi-arch GHCR image,
-  and release notes generated from the CHANGELOG (D23, P4).
+  Ollama profile, CI (vet/test/race/lint/changelog/build of both binaries),
+  and tag releases: linux amd64/arm64 binaries for `goatuin` and `atuin-ai`
+  with sha256 checksums, a multi-arch GHCR image, and release notes generated
+  from the CHANGELOG (D23, P4).
 
 ## Go additions over the reference
 
@@ -249,7 +269,11 @@ Architecture decision records:
   [`0013`](docs/adr/0013-admin-session-csrf-model.md) (P3-03/P3-04),
   [`0014`](docs/adr/0014-inspector-bounded-queue.md) (P3-06),
   [`0015`](docs/adr/0015-config-editor-mask-restore.md) (P3-07),
-  [`0016`](docs/adr/0016-noopstore-mode.md) (P3-01/P3-02)
+  [`0016`](docs/adr/0016-noopstore-mode.md) (P3-01/P3-02),
+  [`0017`](docs/adr/0017-client-port-module-layout.md) (client port),
+  [`0018`](docs/adr/0018-tui-stack.md) (TUI stack),
+  [`0019`](docs/adr/0019-shell-parser-for-permissions.md) (shell parser),
+  [`0020`](docs/adr/0020-client-process-execution.md) (client execution)
 
 Planning and review:
 
