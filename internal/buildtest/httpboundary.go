@@ -29,6 +29,7 @@ var allowedHTTPImports = []string{
 	"internal/provider/responses",
 	"internal/provider/transport",
 	"internal/engine/driver",
+	"internal/client/aiclient",
 }
 
 // HTTPBoundaryViolation describes one package importing net/http outside the

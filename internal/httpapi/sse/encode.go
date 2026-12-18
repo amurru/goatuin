@@ -18,6 +18,7 @@ import (
 	"github.com/amurru/goatuin/internal/domain/safety"
 	"github.com/amurru/goatuin/internal/domain/usage"
 	"github.com/amurru/goatuin/internal/engine/turn"
+	"github.com/amurru/goatuin/internal/protocol/wire"
 )
 
 // InitStream writes the baseline SSE response headers and status 200.
@@ -51,12 +52,12 @@ func SendEvent(w io.Writer, eventType string, data any) error {
 
 // SendText sends a text delta.
 func SendText(w io.Writer, text string) error {
-	return SendEvent(w, "text", textData{Content: text})
+	return SendEvent(w, wire.EventText, wire.Text{Content: text})
 }
 
 // SendStatus sends a processing status.
 func SendStatus(w io.Writer, status string) error {
-	return SendEvent(w, "status", statusData{State: status})
+	return SendEvent(w, wire.EventStatus, wire.Status{State: status})
 }
 
 // SendToolCall sends a tool call to the client. For suggest_command the input
@@ -68,7 +69,7 @@ func SendToolCall(w io.Writer, call turn.ToolCall) error {
 		input = applySafetyCheck(input)
 	}
 
-	return SendEvent(w, "tool_call", toolCallData{
+	return SendEvent(w, wire.EventToolCall, wire.ToolCall{
 		ID:    call.ID,
 		Name:  call.Name,
 		Input: input,
@@ -79,7 +80,7 @@ func SendToolCall(w io.Writer, call turn.ToolCall) error {
 // deployment's result store always declines, so the inline shape is the only
 // one the reference path emits.
 func SendToolResult(w io.Writer, result turn.ToolResult) error {
-	return SendEvent(w, "tool_result", toolResultData{
+	return SendEvent(w, wire.EventToolResult, wire.ToolResult{
 		ToolUseID: result.ID,
 		Content:   result.Result,
 		IsError:   result.IsError,
@@ -89,7 +90,7 @@ func SendToolResult(w io.Writer, result turn.ToolResult) error {
 // SendDone sends the terminal done frame. Credits are never emitted: goatuin
 // has no billing backend and the open limiter never supplies a snapshot.
 func SendDone(w io.Writer, sessionID string, u usage.Usage) error {
-	return SendEvent(w, "done", doneData{
+	return SendEvent(w, wire.EventDone, doneData{
 		SessionID: sessionID,
 		Usage: doneUsage{
 			InputTokens:         u.InputTokens,
@@ -111,7 +112,7 @@ func SendError(w io.Writer, message, code string) error {
 	if code == "" {
 		code = "internal_error"
 	}
-	return SendEvent(w, "error", errorData{Message: message, Code: code})
+	return SendEvent(w, wire.EventError, wire.Error{Message: message, Code: code})
 }
 
 // applySafetyCheck escalates a suggest_command whose command our own keyword
@@ -163,26 +164,6 @@ func escalateDanger(fields map[string]any, warnings []safety.Warning) any {
 	return escalated
 }
 
-type textData struct {
-	Content string `json:"content"`
-}
-
-type statusData struct {
-	State string `json:"state"`
-}
-
-type toolCallData struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Input any    `json:"input"`
-}
-
-type toolResultData struct {
-	ToolUseID string `json:"tool_use_id"`
-	Content   string `json:"content"`
-	IsError   bool   `json:"is_error"`
-}
-
 type doneData struct {
 	SessionID string    `json:"session_id"`
 	Usage     doneUsage `json:"usage"`
@@ -200,11 +181,6 @@ type doneUsage struct {
 	OutputCost          *float64 `json:"output_cost"`
 	TotalCost           *float64 `json:"total_cost"`
 	ProviderCost        *int     `json:"provider_cost"`
-}
-
-type errorData struct {
-	Message string `json:"message"`
-	Code    string `json:"code"`
 }
 
 func marshal(data any) ([]byte, error) {

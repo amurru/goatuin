@@ -1,5 +1,6 @@
 GO ?= go
 BIN ?= bin/goatuin
+BIN_AI ?= bin/atuin-ai
 
 # Build identity for the dashboard and /metrics. The release workflow injects
 # the tag; local builds derive it from git so a real checkout never reports
@@ -7,11 +8,19 @@ BIN ?= bin/goatuin
 VERSION ?= $(shell v=$$(git describe --tags --always --dirty 2>/dev/null); echo $${v:-devel} | sed 's/^v//')
 REVISION ?= $(shell git rev-parse HEAD 2>/dev/null || echo -)
 LDFLAGS ?= -X main.version=$(VERSION) -X main.revision=$(REVISION)
+# The client's version lives in internal/client/cli, not main.
+LDFLAGS_AI ?= -X github.com/amurru/goatuin/internal/client/cli.version=$(VERSION)
 
-.PHONY: build test lint check-changelog check-exec check-boundary
+.PHONY: build build-client test lint check-changelog check-exec check-boundary
 
 build:
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/goatuin
+
+# The shell agent. Separate binary on purpose: its widgets invoke
+# `atuin-ai inline --hook`, and the server binary must stay free of client
+# dependencies (see docs/CLIENT-PORT-PLAN.md).
+build-client:
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS_AI)" -o $(BIN_AI) ./cmd/atuin-ai
 
 test:
 	$(GO) test ./...

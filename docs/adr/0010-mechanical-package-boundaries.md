@@ -101,3 +101,17 @@ and hermetic.
 - `internal/buildtest/httpboundary.go` and `internal/buildtest/exec.go`.
 - `Makefile` (`check-boundary`, `check-exec`, `lint`).
 - ADR 0003 (SSE encoder boundary) and ADR 0008 (web-tool transport boundary).
+
+## Amendment 2026-12-18: the client HTTP surface
+
+The client port (ADR 0017) adds one package that must speak HTTP:
+`internal/client/aiclient`, which sends `POST /api/cli/chat` and
+`GET /api/cli/models` to the Atuin AI server. It is added to the allowlist,
+and the pinned table test in `internal/buildtest` is updated with it. No
+other client package may import `net/http`; in particular the FSM, the
+conversation model, the TUI and the tool executor stay HTTP-free (the
+executor's own process execution is governed separately by D29).
+
+The rule's rationale is unchanged: the allowlist stays the single source of
+truth, and the addition is documented here plus in the CHANGELOG.
+

@@ -78,6 +78,26 @@ func TestPackageBoundaryRules(t *testing.T) {
 					t.Errorf("%s imports %s; import direction is one-way below the HTTP surface (3.2)", slashDir, relative)
 				}
 			}
+
+			// 4. The client and server halves never import each other.
+			//    The client may use the protocol leaf and observability; cmd
+			//    packages are composition roots and may depend on either.
+			if strings.HasPrefix(slashDir, "internal/client") {
+				if strings.HasPrefix(importPath, module+"/internal/") {
+					relative := strings.TrimPrefix(importPath, module+"/")
+					shared := strings.HasPrefix(relative, "internal/client/") ||
+						strings.HasPrefix(relative, "internal/protocol") ||
+						relative == "internal/observability" ||
+						strings.HasPrefix(relative, "internal/observability/")
+					if !shared {
+						t.Errorf("%s imports %s; client packages may import only internal/client, internal/protocol, and internal/observability (docs/CLIENT-PORT-PLAN.md D2)", slashDir, relative)
+					}
+				}
+			} else if strings.HasPrefix(slashDir, "internal/") &&
+				strings.HasPrefix(importPath, module+"/internal/client") {
+				relative := strings.TrimPrefix(importPath, module+"/")
+				t.Errorf("%s imports %s; server packages must not depend on the client (docs/CLIENT-PORT-PLAN.md D2)", slashDir, relative)
+			}
 		}
 	}
 }
@@ -97,6 +117,7 @@ func TestBoundaryPredicatesRejectViolations(t *testing.T) {
 		"internal/provider/responses",
 		"internal/provider/transport",
 		"internal/engine/driver",
+		"internal/client/aiclient",
 	}
 	for _, dir := range allowedHTTP {
 		if !httpBoundaryAllowed(dir) {
@@ -118,7 +139,9 @@ func TestBoundaryPredicatesRejectViolations(t *testing.T) {
 		"internal/httpapix",
 		"internal/adminish",
 		"internal/buildtest",
+		"internal/client/tools",
 		"cmd/goatuin",
+		"cmd/atuin-ai",
 	} {
 		if httpBoundaryAllowed(dir) {
 			t.Errorf("httpBoundaryAllowed(%q) = true, want false (3.2 confinement)", dir)
@@ -148,6 +171,7 @@ func TestHTTPBoundaryAllowlistPinned(t *testing.T) {
 		"internal/provider/responses",
 		"internal/provider/transport",
 		"internal/engine/driver",
+		"internal/client/aiclient",
 	}
 	if len(allowedHTTPImports) != len(want) {
 		t.Fatalf("allowedHTTPImports = %v, want exactly %v (amend only via ADR 0010)", allowedHTTPImports, want)
