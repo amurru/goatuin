@@ -591,3 +591,21 @@ pty-driven widget tests remain (C3-08/C3-09).
 Still open from C3/C6: golden TUI frames (C3-08), pty widget tests (C3-09/C4-03),
 full upstream test parity (C6-01), fuzz targets (C6-02), and the security review
 (C6-03).
+
+### 2026-12-19 - verification pass
+
+- C3-08 **done**: golden views (idle, streaming, permission, picker, slash,
+  tool preview) under `internal/client/tui/testdata`, regenerated with
+  `-update`.
+- C6-02 **done**: fuzz targets for the SSE decoder, conversation storage,
+  shell parsing, scope matching, tool argument parsing and glob matching.
+- C6-03 **partial**: the adversarial permission corpus and the documented
+  trust-boundary review live in `internal/client/tools/security_test.go` and
+  `docs/CLIENT.md`; a deeper exploit-path audit remains.
+- C3-09/C4-03 **open**: pty-driven tests need a pty dependency and an
+  exec-permitted test package, which the current execution-confinement policy
+  does not provide for test code. The TUI is covered by direct Update tests
+  and golden frames; the shell protocol by scripted-stdin tests.
+- C6-01 **partial**: the major upstream suites are ported (settings, history,
+  sessions, permissions, skills, FSM, ANSI, diff, store); tools and TUI
+  component tests are the remaining gap.

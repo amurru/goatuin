@@ -18,6 +18,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/amurru/goatuin/internal/client/conversation"
+	"github.com/amurru/goatuin/internal/client/diff"
 	"github.com/amurru/goatuin/internal/client/driver"
 	"github.com/amurru/goatuin/internal/client/fsm"
 )
@@ -86,6 +87,7 @@ type Model struct {
 
 	recall      []string
 	recallIndex int
+	tipIndex    int
 
 	// printedIndex is the first event already committed to scrollback.
 	printedIndex int
@@ -195,6 +197,10 @@ func (m *Model) View() tea.View {
 			builder.WriteString(dimStyle.Render(m.options.ResumeNotice))
 			builder.WriteString("\n")
 		}
+		if len(m.options.Tips) > 0 && len(m.app.Fsm.Ctx.Events) > 0 {
+			builder.WriteString(dimStyle.Render("  tip: " + m.options.Tips[m.tipIndex%len(m.options.Tips)]))
+			builder.WriteString("\n")
+		}
 		builder.WriteString(m.renderStatus())
 		builder.WriteString(m.renderInput())
 		builder.WriteString(m.renderHints())
@@ -276,8 +282,13 @@ func (m *Model) AskPermission(tool fsm.ToolCall, respond func(fsm.PermissionChoi
 	m.permission = &permissionPrompt{tool: tool, respond: respond}
 }
 
-// TurnEnded commits the finished turn to scrollback.
-func (m *Model) TurnEnded() { m.printPending = true }
+// TurnEnded commits the finished turn to scrollback and advances the tip.
+func (m *Model) TurnEnded() {
+	m.printPending = true
+	if len(m.options.Tips) > 0 {
+		m.tipIndex = (m.tipIndex + 1) % len(m.options.Tips)
+	}
+}
 
 // --- keys ---
 
@@ -573,13 +584,36 @@ func (m *Model) renderTail() string {
 			lines = append(lines, dimStyle.Render(fmt.Sprintf("  ⏳ %s...", tool.Tool.Name())))
 			continue
 		}
-		if tool.Preview != nil && tool.Preview.Shell != nil {
+		if tool.Preview == nil {
+			continue
+		}
+		if tool.Preview.Shell != nil {
 			preview := tool.Preview.Shell.Lines
 			if len(preview) > 4 {
 				preview = preview[len(preview)-4:]
 			}
 			for _, line := range preview {
 				lines = append(lines, dimStyle.Render("  │ "+line))
+			}
+		}
+		switch preview := tool.Preview.Other.(type) {
+		case diff.EditPreview:
+			for _, hunk := range preview.Hunks {
+				for _, line := range hunk.Lines {
+					switch line.Kind {
+					case diff.Added:
+						lines = append(lines, diffAddedStyle.Render("  + "+line.Text))
+					case diff.Removed:
+						lines = append(lines, diffRemovedStyle.Render("  - "+line.Text))
+					}
+				}
+			}
+		case diff.WritePreview:
+			for _, line := range preview.Lines {
+				lines = append(lines, diffAddedStyle.Render("  + "+line))
+			}
+			if preview.RemainingLines() > 0 {
+				lines = append(lines, dimStyle.Render(fmt.Sprintf("  ... %d more lines", preview.RemainingLines())))
 			}
 		}
 	}
@@ -666,12 +700,14 @@ func (m *Model) renderSlash(suggestions []SlashCommand) string {
 // --- styles ---
 
 var (
-	boldStyle     = lipgloss.NewStyle().Bold(true)
-	dimStyle      = lipgloss.NewStyle().Faint(true)
-	plainStyle    = lipgloss.NewStyle()
-	selectedStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Bold(true)
-	userStyle     = lipgloss.NewStyle().Bold(true)
-	toolStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("5"))
-	errorStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
-	inputStyle    = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("8"))
+	boldStyle        = lipgloss.NewStyle().Bold(true)
+	dimStyle         = lipgloss.NewStyle().Faint(true)
+	plainStyle       = lipgloss.NewStyle()
+	selectedStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Bold(true)
+	userStyle        = lipgloss.NewStyle().Bold(true)
+	toolStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("5"))
+	errorStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
+	inputStyle       = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("8"))
+	diffAddedStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
+	diffRemovedStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
 )
