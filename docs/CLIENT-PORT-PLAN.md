@@ -574,3 +574,20 @@ notice, spinner/status, and shell previews. `inline` chooses the TUI when
 stdout is a terminal and `--plain` is absent. Unit tests cover rendering,
 suggestions, recall, dialog and picker keys, and view smoke; golden frames and
 pty-driven widget tests remain (C3-08/C3-09).
+
+### 2026-12-19 - C4 hook/docs and C6 packaging
+
+| Spec | Status |
+|---|---|
+| C4-01 | Done earlier: embedded zsh/bash/fish widgets |
+| C4-02 | Done: `--hook` markers on stderr, tested |
+| C4-03 | Open: pty-driven real-shell tests |
+| C4-04 | Done: `docs/CLIENT.md` |
+| C6-04 | Done in C0: client encoder through the server decoder, server encoder through the client decoder |
+| C6-05 | Partial: end-to-end CLI tests against a fake server, including a full client-tool round trip |
+| C6-06 | Done: `docs/CLIENT.md`, README, COMPATIBILITY client section |
+| C6-07 | Done: release and CI workflows build both binaries; pinned workflow tests updated |
+
+Still open from C3/C6: golden TUI frames (C3-08), pty widget tests (C3-09/C4-03),
+full upstream test parity (C6-01), fuzz targets (C6-02), and the security review
+(C6-03).

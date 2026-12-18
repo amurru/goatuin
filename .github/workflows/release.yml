@@ -13,7 +13,8 @@
 # released section exists for the tag (3.12).
 #
 # Release matrix (D23): linux/amd64 and linux/arm64 only - darwin is deferred,
-# windows is optional-later, and no client artifacts are ever shipped.
+# windows is optional-later. Each arch ships the goatuin server and the
+# atuin-ai client binary (ADR 0017).
 name: release
 
 on:
@@ -59,10 +60,16 @@ jobs:
           GOARCH=${{ matrix.goarch }} go build -trimpath \
             -ldflags "-X main.version=${GITHUB_REF_NAME#v} -X main.revision=${GITHUB_SHA}" \
             -o dist/goatuin-linux-${{ matrix.goarch }} ./cmd/goatuin
+          # The shell agent ships beside the server (ADR 0017).
+          GOARCH=${{ matrix.goarch }} go build -trimpath \
+            -ldflags "-X github.com/amurru/goatuin/internal/client/cli.version=${GITHUB_REF_NAME#v}" \
+            -o dist/atuin-ai-linux-${{ matrix.goarch }} ./cmd/atuin-ai
       - uses: actions/upload-artifact@v4
         with:
           name: goatuin-linux-${{ matrix.goarch }}
-          path: dist/goatuin-linux-${{ matrix.goarch }}
+          path: |
+            dist/goatuin-linux-${{ matrix.goarch }}
+            dist/atuin-ai-linux-${{ matrix.goarch }}
           if-no-files-found: error
 
   image:
@@ -128,7 +135,7 @@ jobs:
       - name: Generate sha256 checksums
         run: |
           cd dist
-          sha256sum goatuin-linux-* > checksums.txt
+          sha256sum goatuin-linux-* atuin-ai-linux-* > checksums.txt
           cat checksums.txt
       # The notes body is the content of the matching released section, with
       # the "## [x.y.z]" heading itself omitted; leading/trailing blank lines
@@ -162,4 +169,6 @@ jobs:
           files: |
             dist/goatuin-linux-amd64
             dist/goatuin-linux-arm64
+            dist/atuin-ai-linux-amd64
+            dist/atuin-ai-linux-arm64
             dist/checksums.txt

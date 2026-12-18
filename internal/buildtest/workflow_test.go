@@ -72,7 +72,7 @@ func TestReleaseWorkflowMatrixPinned(t *testing.T) {
 		lower := strings.ToLower(trimmed)
 		for _, banned := range []string{"darwin", "windows"} {
 			if strings.Contains(lower, banned) {
-				t.Errorf("release.yml:%d names %q; D23 ships linux only (darwin deferred, windows optional-later, no client artifacts)", i+1, banned)
+				t.Errorf("release.yml:%d names %q; D23 ships linux only (darwin deferred, windows optional-later)", i+1, banned)
 			}
 		}
 	}
@@ -94,6 +94,9 @@ func TestReleaseWorkflowMatrixPinned(t *testing.T) {
 	}
 
 	for _, want := range []string{
+		"dist/atuin-ai-linux-${{ matrix.goarch }}",
+		"dist/atuin-ai-linux-amd64",
+		"dist/atuin-ai-linux-arm64",
 		"ghcr.io/${GITHUB_REPOSITORY,,}",
 		"${{ steps.tags.outputs.image }}",
 		"platforms: linux/amd64,linux/arm64",
@@ -145,6 +148,7 @@ func TestCIWorkflowWiring(t *testing.T) {
 		"GOOS=linux",
 		"GOARCH=amd64",
 		"go build ./cmd/goatuin",
+		"go build ./cmd/atuin-ai",
 	} {
 		if !strings.Contains(ci, want) {
 			t.Errorf("ci.yml does not contain %q (P4-03 PR gates)", want)

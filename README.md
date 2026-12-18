@@ -5,8 +5,9 @@
 <h1 align="center">goatuin</h1>
 
 <p align="center">
-  A Go port of the Atuin AI server: a single static binary that speaks the
-  <code>atuin-ai</code> client protocol, with an embedded web management
+  A Go port of the Atuin AI server and its shell agent: a single static
+  server binary that speaks the <code>atuin-ai</code> client protocol, plus
+  the <code>atuin-ai</code> client itself, with an embedded web management
   interface.
 </p>
 
@@ -94,7 +95,24 @@ For a hosted upstream, set `endpoint` and `api_key` (inline, `{ env = ... }`,
 or `{ cmd = ... }`) in the server config instead. Full key reference:
 [`docs/CONFIG.md`](docs/CONFIG.md).
 
-Or run it in a container - the compose example config is a minimal valid file
+The agent also builds from this tree as its own binary:
+
+```sh
+make build-client                                  # bin/atuin-ai
+atuin-ai inline --api-endpoint http://localhost:8080
+```
+
+`atuin-ai` is the shell agent Atuin removed from its CLI in 18.25, ported
+from the standalone Rust client. Configure it in `~/.atuin/ai.toml`:
+
+```toml
+endpoint = "http://localhost:8080"
+```
+
+See [`docs/CLIENT.md`](docs/CLIENT.md) for the full client guide (shell
+widgets, permissions, skills, sessions, and the differences from upstream).
+
+Or run the server in a container - the compose example config is a minimal valid file
 (edit its `endpoint` for your engine; see [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)
 for volumes, admin bootstrap, and the GHCR image):
 
@@ -208,6 +226,9 @@ in [`docs/SECURITY.md`](docs/SECURITY.md).
 - [`docs/CONFIG.md`](docs/CONFIG.md) - every configuration key.
 - [`docs/ADMIN.md`](docs/ADMIN.md) - admin operator guide: bootstrap,
   sessions/CSRF, dashboard, inspector, config editor, playground, usage.
+- [`docs/CLIENT.md`](docs/CLIENT.md) - the `atuin-ai` shell agent: build,
+  configuration, TUI keys, permissions, skills, sessions, upstream
+  differences.
 - [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) - Docker/compose quickstart,
   GHCR image, release binaries and procedure, upgrade/migration, health.
 
@@ -250,6 +271,7 @@ Planning and review:
 
 ```sh
 make build            # CGO_ENABLED=0 build of ./cmd/goatuin into bin/goatuin
+make build-client     # CGO_ENABLED=0 build of ./cmd/atuin-ai into bin/atuin-ai
 make test             # go test ./...
 make lint             # changelog + check-exec + check-boundary + gofmt + go vet
 ```

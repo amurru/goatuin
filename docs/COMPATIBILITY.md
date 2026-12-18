@@ -9,6 +9,30 @@ e2e, `/metrics`) plus P3 admin and persistence (P3-01..P3-10: SQLite store,
 admin auth, dashboard, inspector, config editor, playground, usage) and P4
 packaging (Dockerfile, compose, CI, release pipeline - see DEPLOYMENT.md).
 
+## Client port compatibility
+
+The `atuin-ai` client is a Go port of `atuinsh/atuin-ai` at commit
+`c1514876` (fetched 2026-12-18), the standalone client extracted from Atuin
+18.24. It uses the same labels as the server:
+
+- **PA (port-faithful):** transcribed from upstream source and pinned by
+  ported upstream tests.
+- **PB (platform-adapted):** the same behavior through a different Go
+  mechanism, with the limit documented here.
+- **PC (documented divergence):** a deliberate difference.
+
+| Area | Label | Difference |
+|---|---|---|
+| Shell command parsing (permissions) | PB | `mvdan.cc/sh` for POSIX shells instead of tree-sitter-bash; fish uses a conservative tokenizer. Anything a parser cannot see through is `opaque` and always asked. ADR 0019. |
+| Terminal rendering | PB | A line-oriented VT100 subset instead of a full terminal emulator: cursor-up/down redraws are approximated, the alternate screen is tracked, SGR is stripped. |
+| TUI | PB | Bubble Tea v2 + Bubbles + Lip Gloss instead of ratatui + eye-declare. Behaviour (FSM, driver, keys, dialogs) is shared with `--plain`; the layout is an approximation. ADR 0018. |
+| Distro detection | PC | No `lsb_release` fallback (the client does not execute processes for context detection). |
+| History attribution text | PC | A plain dash separates the fields where upstream uses an em dash. |
+| Malformed permission file | PC | Fails closed to "ask" instead of skipping the file. Resolver rule. |
+| Skill commands in the TUI | PC | Declined with an explanation instead of confirmed, until the dialog exists; `--plain` asks on the terminal. |
+| Persistence | PB | Synchronous in the line-mode driver rather than a separate actor; write order is preserved. |
+| Invocation ID | PC | A fresh session shares one ID between the FSM and the session manager; upstream generates two. |
+
 ## Pinned reference and supported wire protocol
 
 Behavioral source of truth, in priority order:
