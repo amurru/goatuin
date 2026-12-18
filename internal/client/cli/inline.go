@@ -295,10 +295,21 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		executor.Skills = makeSkillLoader(func(string) (bool, error) {
 			return false, errors.New("skills that run commands need confirmation; use `atuin-ai inline --plain` for now")
 		})
+		var tipRotation *tui.TipRotation
+		if capabilityEnabled(loaded.AI.Tips) {
+			tipRotation = tui.NewTipRotation()
+		}
 		model := tui.New(tui.Options{
 			InitialPrompt: fs.Arg(0),
 			ResumeNotice:  resumeNotice,
 			Skills:        skillNames,
+			Tips:          tipRotation,
+			TipContext: tui.TipContext{
+				ModelSet:         machine.Ctx.Model != nil,
+				SendCwd:          sendCwd,
+				SendLastCommand:  loaded.AI.Opening.SendLastCommand != nil && *loaded.AI.Opening.SendLastCommand,
+				CommandExecution: capabilityEnabled(loaded.AI.Capabilities.EnableCommandExecution),
+			},
 		})
 		app := driver.New(machine, api, manager, driveConfig, model)
 		model.Attach(app)

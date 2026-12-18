@@ -599,9 +599,10 @@ full upstream test parity (C6-01), fuzz targets (C6-02), and the security review
   `-update`.
 - C6-02 **done**: fuzz targets for the SSE decoder, conversation storage,
   shell parsing, scope matching, tool argument parsing and glob matching.
-- C6-03 **partial**: the adversarial permission corpus and the documented
-  trust-boundary review live in `internal/client/tools/security_test.go` and
-  `docs/CLIENT.md`; a deeper exploit-path audit remains.
+- C6-03 **done for this port**: the adversarial permission corpus lives in
+  `internal/client/tools/security_test.go` and the trust-boundary review in
+  `docs/SECURITY.md` ("Client trust model"). A deeper exploit-path audit
+  remains possible, but the reviewed bypass classes are covered.
 - C3-09/C4-03 **open**: pty-driven tests need a pty dependency and an
   exec-permitted test package, which the current execution-confinement policy
   does not provide for test code. The TUI is covered by direct Update tests

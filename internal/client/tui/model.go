@@ -64,8 +64,10 @@ type Options struct {
 	ResumeNotice string
 	// Skills are the discovered skill names, offered as slash commands.
 	Skills []string
-	// Tips are rotated under the turn indicator.
-	Tips []string
+	// Tips rotates hints under the turn indicator; nil disables them.
+	Tips *TipRotation
+	// TipContext gates tips on the session's state.
+	TipContext TipContext
 }
 
 // Model is the Bubble Tea model. It is also the driver's UI, so its callback
@@ -87,7 +89,7 @@ type Model struct {
 
 	recall      []string
 	recallIndex int
-	tipIndex    int
+	tip         *Tip
 
 	// printedIndex is the first event already committed to scrollback.
 	printedIndex int
@@ -197,8 +199,8 @@ func (m *Model) View() tea.View {
 			builder.WriteString(dimStyle.Render(m.options.ResumeNotice))
 			builder.WriteString("\n")
 		}
-		if len(m.options.Tips) > 0 && len(m.app.Fsm.Ctx.Events) > 0 {
-			builder.WriteString(dimStyle.Render("  tip: " + m.options.Tips[m.tipIndex%len(m.options.Tips)]))
+		if m.tip != nil {
+			builder.WriteString(dimStyle.Render("  tip: " + m.tip.Text))
 			builder.WriteString("\n")
 		}
 		builder.WriteString(m.renderStatus())
@@ -285,8 +287,8 @@ func (m *Model) AskPermission(tool fsm.ToolCall, respond func(fsm.PermissionChoi
 // TurnEnded commits the finished turn to scrollback and advances the tip.
 func (m *Model) TurnEnded() {
 	m.printPending = true
-	if len(m.options.Tips) > 0 {
-		m.tipIndex = (m.tipIndex + 1) % len(m.options.Tips)
+	if m.options.Tips != nil {
+		m.tip = m.options.Tips.Next(&m.options.TipContext)
 	}
 }
 

@@ -363,9 +363,13 @@ tool execution is client-side by protocol design (the server emits `tool_call`
 events; the CLI executes and returns `tool_result` blocks - sections 3.5/5).
 The only process execution permitted anywhere in the server is the
 operator-configured secret fetch `api_key = { cmd = { run = ..., args = [...] } }`
-(P1-01), executed at boot/reload, confined to exactly one package:
-`internal/config` (the single call site lives in
-`internal/config/secrets.go`). **No other package may
+(P1-01), executed at boot/reload. Since the client port, the `atuin-ai` shell
+agent's `execute_shell_command` is the second permitted execution site: it
+runs only after the permission resolver (and, without a rule, the user)
+approves the call, in its own process group with stdin closed (ADR 0020).
+Execution is confined to exactly two packages: `internal/config` (the single
+server call site lives in `internal/config/secrets.go`) and
+`internal/client/tools` (the client's shell tool). **No other package may
 import `os/exec`** (nor use `syscall.Exec`, `os.StartProcess`, or
 `exec.Command` by any path). The web tools dial two fixed HTTPS hosts; the
 provider adapters dial config-validated endpoints; nothing anywhere spawns a
@@ -376,8 +380,8 @@ check-exec` (also composed into `make lint`, which CI runs via P4-03, and
 implemented as a Go test under `internal/buildtest` so plain `go test ./...`
 fails too): it walks every package's imports and **fails naming the offending
 package** ("package X imports os/exec; process execution is confined to
-internal/config per 3.14/D29 - see docs/BLUEPRINT.md") if anything outside the
-`internal/config` allowlist imports `os/exec`. It also rejects `os/exec` under
+internal/config, internal/client/tools per 3.14/D29 - see docs/BLUEPRINT.md")
+if anything outside the two-package allowlist imports `os/exec`. It also rejects `os/exec` under
 any alias, blank, or dot import, plus `syscall.Exec`, `syscall.ForkExec`,
 `syscall.StartProcess`, `os.StartProcess`, selector-based function values
 (`var f = syscall.ForkExec`), and dot-imported bare calls. One missed review is
@@ -451,3 +455,42 @@ Out of scope, deferred to later phases or separate work:
 Report a suspected vulnerability privately to the maintainers rather than in a
 public issue. Do not include live secrets in a report; redact tokens and
 credentials.
+
+## Client trust model (`atuin-ai`, ADR 0017/0018/0019/0020)
+
+The shell agent is a second binary built from this module. It runs on the
+user's machine, with the user's privileges, and its whole purpose is to run
+tools the model asks for - so its trust boundary is different from the
+server's: the model's output is untrusted input, and the user is the
+authority.
+
+- **Permission gate is mandatory.** Every client tool call goes through the
+  FSM's `CheckPermission` effect. `permissions.ai.toml` files from the working
+  directory up to the root (deepest first) plus the global file decide; ask
+  beats deny beats allow within a file. Without a matching rule the user is
+  asked. `yolo = true` skips the prompt, not the resolver. A malformed rule
+  file fails closed (everything asks) instead of being skipped.
+- **Shell matching is conservative.** POSIX commands are parsed with
+  `mvdan.cc/sh`; fish with a tokenizer; unknown shells word-split. Anything a
+  parser cannot see through is `opaque` and can never be covered by an allow
+  rule. Compound commands need every subcommand covered, so
+  `Shell(git *)` does not permit `git add . && rm -rf /` (pinned in
+  `internal/client/tools/security_test.go`).
+- **Execution confinement.** `os/exec` is allowed in exactly one client
+  package (`internal/client/tools`); the static scan fails any other. The
+  shell runs in its own process group with stdin null; interrupt or timeout
+  kills the whole group (pinned by a grandchild test).
+- **Bounded capture.** 4 MB tail per stream, 2 MB of plain text to the model.
+- **History is read-only.** Atuin's `history.db` is opened with `mode=ro` and
+  never migrated; only listed columns are read.
+- **Snapshots are path-confined.** Snapshot filenames are percent-encoded
+  from canonical paths (no `/` or `\` survives), and every write goes
+  through a same-directory temp file plus rename.
+- **Secrets stay local.** `api_token` is read from `ai.toml`/env/flag, sent
+  only as a bearer header to the configured endpoint, never logged; logs are
+  user-only files with a four-day rotation.
+- **Residual risk.** The agent can edit files and run commands the user
+  approves; a user who approves everything (`yolo`, always-allow) has
+  delegated that risk. The model can still craft a command that looks benign:
+  matching is pattern-based, and the confirmation dialog plus the deny
+  default are the controls, not a sandbox.
