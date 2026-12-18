@@ -247,8 +247,8 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// Running commands embedded in a skill needs the user's confirmation.
 	// The TUI has no such dialog yet, so it declines instead of running them
 	// silently; --plain asks on the terminal.
-	makeSkillLoader := func(ask func(question string) (bool, error)) func(name string) (string, error) {
-		return func(name string) (string, error) {
+	makeSkillLoader := func(ask func(question string) (bool, error)) func(name string, arguments *string) (string, error) {
+		return func(name string, arguments *string) (string, error) {
 			shell := "sh"
 			if clientContext.Shell != nil {
 				shell = *clientContext.Shell
@@ -259,7 +259,11 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 					return "", fmt.Errorf("skill %q not loaded: running its commands was declined", name)
 				}
 			}
-			return skillRegistry.Load(ctx, name, "", shell, executor.SkillRunner())
+			argumentsValue := ""
+			if arguments != nil {
+				argumentsValue = *arguments
+			}
+			return skillRegistry.Load(ctx, name, argumentsValue, shell, executor.SkillRunner())
 		}
 	}
 

@@ -28,8 +28,9 @@ type Executor struct {
 	Skills SkillLoader
 }
 
-// SkillLoader loads a skill's content by name.
-type SkillLoader func(name string) (string, error)
+// SkillLoader loads and interpolates a skill's content by name, substituting
+// the optional arguments.
+type SkillLoader func(name string, arguments *string) (string, error)
 
 // snapshotBeforeChange backs up the original content of a file about to be
 // modified. A missing file has nothing to back up.
@@ -348,7 +349,7 @@ func (e *Executor) ExecuteLoadSkill(call LoadSkillCall) Outcome {
 	if e.Skills == nil {
 		return Errorf("Skills are unavailable in this session")
 	}
-	content, err := e.Skills(call.SkillName)
+	content, err := e.Skills(call.SkillName, nil)
 	if err != nil {
 		return Errorf("%v", err)
 	}

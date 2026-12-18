@@ -230,11 +230,21 @@ func (a *App) execute(effect fsm.Effect) {
 			}
 		}
 	case fsm.LoadSkill:
-		// Skills land in C5; answer so the FSM does not wait forever.
-		a.Send(fsm.SkillLoaded{
-			Name: typed.Name, Arguments: typed.Arguments,
-			Content: "Error: skills are not available in this client build",
-		})
+		if a.Config.Executor == nil || a.Config.Executor.Skills == nil {
+			a.Send(fsm.SkillLoaded{
+				Name: typed.Name, Arguments: typed.Arguments,
+				Content: "Error: skills are not available in this client build",
+			})
+			return
+		}
+		loader := a.Config.Executor.Skills
+		go func() {
+			content, err := loader(typed.Name, typed.Arguments)
+			if err != nil {
+				content = "Error: " + err.Error()
+			}
+			a.Send(fsm.SkillLoaded{Name: typed.Name, Arguments: typed.Arguments, Content: content})
+		}()
 	case fsm.FetchModels:
 		a.fetchModels()
 	case fsm.SaveModelSelection:

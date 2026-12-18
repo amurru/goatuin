@@ -350,7 +350,7 @@ func TestExecuteLoadSkillUnavailable(t *testing.T) {
 	if outcome := executor.ExecuteLoadSkill(LoadSkillCall{SkillName: "x"}); outcome.Kind != OutcomeError {
 		t.Fatalf("outcome = %+v", outcome)
 	}
-	executor.Skills = func(name string) (string, error) { return "content of " + name, nil }
+	executor.Skills = func(name string, _ *string) (string, error) { return "content of " + name, nil }
 	if outcome := executor.ExecuteLoadSkill(LoadSkillCall{SkillName: "x"}); outcome.Kind != OutcomeSuccess || outcome.Text != "content of x" {
 		t.Fatalf("outcome = %+v", outcome)
 	}
