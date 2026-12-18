@@ -603,10 +603,11 @@ full upstream test parity (C6-01), fuzz targets (C6-02), and the security review
   `internal/client/tools/security_test.go` and the trust-boundary review in
   `docs/SECURITY.md` ("Client trust model"). A deeper exploit-path audit
   remains possible, but the reviewed bypass classes are covered.
-- C3-09/C4-03 **open**: pty-driven tests need a pty dependency and an
-  exec-permitted test package, which the current execution-confinement policy
-  does not provide for test code. The TUI is covered by direct Update tests
-  and golden frames; the shell protocol by scripted-stdin tests.
+- C3-09/C4-03 **done**: `internal/client/tuitest` is a test-only, allowlisted
+  package (ADR 0020 amendment) that builds the binary and drives it through a
+  real 80x24 pty: TUI renders, a message is submitted, the streamed answer is
+  asserted, and Ctrl+D exits. The shell protocol is also covered by
+  scripted-stdin tests.
 - C6-01 **partial, with the remainder accounted for**:
   - Ported: settings, history, sessions, permissions, skills, FSM, ANSI,
     diff, store, tool scope/shell coverage, and the tool execution cases

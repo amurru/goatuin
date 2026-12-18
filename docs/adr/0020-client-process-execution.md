@@ -67,3 +67,15 @@ by a staged test.
 - `internal/buildtest/exec.go` and `exec_test.go`.
 - `internal/client/tools/shell.go`, `shell_unix.go`.
 - Blueprint 3.14/D29; `docs/SECURITY.md`.
+
+## Amendment 2026-12-19: the test-only pty harness
+
+`internal/client/tuitest` joins the allowlist. The directory contains only
+`_test.go` files, so it ships nothing; driving a real terminal in tests
+requires starting the built binary under a pty (`github.com/creack/pty`).
+Its test builds `cmd/atuin-ai`, runs `inline` in an 80x24 pty against a fake
+AI server, types a message, asserts the streamed answer, and quits with
+Ctrl+D.
+
+The runtime confinement is unchanged: no production package gained process
+execution, and the scanner still rejects every other package.

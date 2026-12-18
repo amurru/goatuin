@@ -28,6 +28,11 @@ const AllowedExecPackage = "internal/config"
 // (docs/CLIENT-PORT-PLAN.md D6).
 const AllowedClientExecPackage = "internal/client/tools"
 
+// AllowedTestExecPackage is the test-only pty harness. The directory has no
+// production files, so it ships nothing; starting a binary under a pty is the
+// only way to test the real terminal path (ADR 0020's amendment).
+const AllowedTestExecPackage = "internal/client/tuitest"
+
 // Violation describes one breach of the execution-confinement rule.
 type Violation struct {
 	// Package is the module-relative package path that contains the breach.
@@ -343,7 +348,9 @@ func identInList(id *ast.Ident, list []*ast.Ident) bool {
 }
 
 func isAllowedPackage(relDir string) bool {
-	return relDir == AllowedExecPackage || relDir == AllowedClientExecPackage
+	return relDir == AllowedExecPackage ||
+		relDir == AllowedClientExecPackage ||
+		relDir == AllowedTestExecPackage
 }
 
 func skipDirectory(name string) bool {
