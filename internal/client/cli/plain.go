@@ -45,25 +45,26 @@ func (u *plainUI) TurnEnded() {
 	fmt.Fprintln(u.out)
 }
 
-// AskPermission prompts for a tool decision. Anything but an explicit allow is
-// a deny.
-func (u *plainUI) AskPermission(tool fsm.ToolCall) fsm.PermissionChoice {
+// AskPermission prompts for a tool decision and answers immediately.
+// Anything but an explicit allow is a deny.
+func (u *plainUI) AskPermission(tool fsm.ToolCall, respond func(fsm.PermissionChoice)) {
 	fmt.Fprintf(u.out, "\nAllow %s? [y] once, [a] this session, [p] always in project, [g] always global, [n] deny: ", tool.RuleName())
 	line, ok := u.readLine()
 	if !ok {
-		return fsm.ChoiceDeny
+		respond(fsm.ChoiceDeny)
+		return
 	}
 	switch strings.ToLower(strings.TrimSpace(line)) {
 	case "y", "yes":
-		return fsm.ChoiceAllow
+		respond(fsm.ChoiceAllow)
 	case "a":
-		return fsm.ChoiceAllowForSession
+		respond(fsm.ChoiceAllowForSession)
 	case "p":
-		return fsm.ChoiceAlwaysAllowInProject
+		respond(fsm.ChoiceAlwaysAllowInProject)
 	case "g":
-		return fsm.ChoiceAlwaysAllow
+		respond(fsm.ChoiceAlwaysAllow)
 	default:
-		return fsm.ChoiceDeny
+		respond(fsm.ChoiceDeny)
 	}
 }
 

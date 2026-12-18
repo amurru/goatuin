@@ -30,7 +30,9 @@ import (
 	"github.com/amurru/goatuin/internal/client/skills"
 	"github.com/amurru/goatuin/internal/client/snapshots"
 	"github.com/amurru/goatuin/internal/client/tools"
+	"github.com/amurru/goatuin/internal/client/tui"
 	"github.com/amurru/goatuin/internal/client/vcs"
+	"golang.org/x/term"
 )
 
 // DBTimeout is how long to wait on a locked SQLite database, matching Atuin's
@@ -45,7 +47,7 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	apiEndpoint := fs.String("api-endpoint", "", "custom API endpoint; defaults to `endpoint` in ai.toml")
 	apiToken := fs.String("api-token", "", "custom API token; defaults to `api_token` in ai.toml")
 	hook := fs.Bool("hook", false, "answer the shell widget on stderr")
-	plain := fs.Bool("plain", true, "line mode instead of the TUI (the TUI lands in C3)")
+	plain := fs.Bool("plain", false, "line mode instead of the TUI")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "usage: atuin-ai inline [OPTIONS] [PROMPT]")
 		fmt.Fprintln(stderr)
@@ -58,7 +60,6 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-	_ = plain
 
 	loaded, err := loadSettings()
 	if err != nil {
@@ -229,7 +230,6 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	reader := bufio.NewReader(stdin)
-	ui := newPlainUI(reader, stdout, *hook)
 
 	// --- Skills ---
 	clientContext := clientcontext.Detect()
@@ -239,23 +239,32 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	for i, summary := range skillSummaries {
 		wireSkills[i] = aiclient.SkillSummary{Name: summary.Name, Description: summary.Description}
 	}
-	executor.Skills = func(name string) (string, error) {
-		shell := "sh"
-		if clientContext.Shell != nil {
-			shell = *clientContext.Shell
-		}
-		if skillRegistry.RunsCommands(name) {
-			fmt.Fprintf(stdout, "\nSkill %q runs shell commands. Allow? [y/N]: ", name)
-			answer, ok := ui.readLine()
-			if !ok || !strings.HasPrefix(strings.ToLower(trimSpace(answer)), "y") {
-				return "", fmt.Errorf("skill %q not loaded: running its commands was declined", name)
+	skillNames := make([]string, 0, len(skillRegistry.All()))
+	for _, skill := range skillRegistry.All() {
+		skillNames = append(skillNames, skill.Name)
+	}
+
+	// Running commands embedded in a skill needs the user's confirmation.
+	// The TUI has no such dialog yet, so it declines instead of running them
+	// silently; --plain asks on the terminal.
+	makeSkillLoader := func(ask func(question string) (bool, error)) func(name string) (string, error) {
+		return func(name string) (string, error) {
+			shell := "sh"
+			if clientContext.Shell != nil {
+				shell = *clientContext.Shell
 			}
+			if skillRegistry.RunsCommands(name) {
+				allowed, err := ask(fmt.Sprintf("Skill %q runs shell commands. Allow? [y/N]: ", name))
+				if err != nil || !allowed {
+					return "", fmt.Errorf("skill %q not loaded: running its commands was declined", name)
+				}
+			}
+			return skillRegistry.Load(ctx, name, "", shell, executor.SkillRunner())
 		}
-		return skillRegistry.Load(ctx, name, "", shell, executor.SkillRunner())
 	}
 
 	api := &aiclient.Client{Endpoint: endpoint, Token: token}
-	app := driver.New(machine, api, manager, driver.Config{
+	driveConfig := driver.Config{
 		Endpoint:              endpoint,
 		Token:                 token,
 		SendCwd:               sendCwd,
@@ -270,7 +279,50 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		Executor:              executor,
 		Skills:                wireSkills,
 		SkillsOverflow:        skillOverflow,
-	}, ui)
+	}
+
+	resumeNotice := ""
+	if machine.Ctx.IsResumed {
+		if machine.Ctx.LastEventTime != nil {
+			resumeNotice = fmt.Sprintf("  Continuing previous session (last active %s) - type /new to start a new session",
+				machine.Ctx.LastEventTime.Local().Format("2006-01-02 15:04"))
+		} else {
+			resumeNotice = "  Continuing previous session - type /new to start a new session"
+		}
+	}
+
+	if !*plain && isTerminal(stdout) {
+		executor.Skills = makeSkillLoader(func(string) (bool, error) {
+			return false, errors.New("skills that run commands need confirmation; use `atuin-ai inline --plain` for now")
+		})
+		model := tui.New(tui.Options{
+			InitialPrompt: fs.Arg(0),
+			ResumeNotice:  resumeNotice,
+			Skills:        skillNames,
+		})
+		app := driver.New(machine, api, manager, driveConfig, model)
+		model.Attach(app)
+		app.Log = logWriter
+		app.Start(ctx)
+		defer app.Close()
+
+		if err := tui.Run(model, tui.ProgramOptions{Input: stdin, Output: stdout}); err != nil {
+			fmt.Fprintf(stderr, "atuin-ai: failed running AI TUI: %v\n", err)
+			return 1
+		}
+		emitShellResult(*hook, app.ExitAction(), app.ExitCommand(), stdout, stderr)
+		return 0
+	}
+
+	// --- Line mode ---
+	plainUI := newPlainUI(reader, stdout, *hook)
+	executor.Skills = makeSkillLoader(func(question string) (bool, error) {
+		fmt.Fprint(stdout, "\n"+question)
+		answer, ok := plainUI.readLine()
+		return ok && strings.HasPrefix(strings.ToLower(trimSpace(answer)), "y"), nil
+	})
+
+	app := driver.New(machine, api, manager, driveConfig, plainUI)
 	app.Log = logWriter
 	app.Start(ctx)
 	defer app.Close()
@@ -286,7 +338,7 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	for {
 		fmt.Fprint(stdout, "> ")
-		line, ok := ui.readLine()
+		line, ok := plainUI.readLine()
 		if !ok {
 			break
 		}
@@ -305,6 +357,12 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	emitShellResult(*hook, app.ExitAction(), app.ExitCommand(), stdout, stderr)
 	return 0
+}
+
+// isTerminal reports whether w is a terminal, for choosing the TUI.
+func isTerminal(w io.Writer) bool {
+	file, ok := w.(*os.File)
+	return ok && term.IsTerminal(int(file.Fd()))
 }
 
 // emitShellResult prints the widget protocol line. In hook mode the widget has

@@ -563,3 +563,14 @@ before it runs them. The slash-command UI half of C5-03 and the `/model`
 flows stay with the TUI (C3). `gopkg.in/yaml.v3` was added for frontmatter
 (justified: SKILL.md headers are YAML, and a hand parser would silently
 misread user-authored files).
+
+### 2026-12-18/19 - C3 TUI (core)
+
+Landed with Bubble Tea v2 + Bubbles v2 + Lip Gloss (ADR 0018): the inline
+program, input editor, live-tail rendering from FSM state, scrollback commits
+on `TurnEnded`, permission dialog, model picker, slash suggestions with Tab
+completion, `/help` `/new` `/model` and skill commands, recall, resume
+notice, spinner/status, and shell previews. `inline` chooses the TUI when
+stdout is a terminal and `--plain` is absent. Unit tests cover rendering,
+suggestions, recall, dialog and picker keys, and view smoke; golden frames and
+pty-driven widget tests remain (C3-08/C3-09).

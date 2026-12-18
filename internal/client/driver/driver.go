@@ -36,8 +36,9 @@ type UI interface {
 	Status(status string)
 	// ToolCall renders a tool call frame.
 	ToolCall(name string, input json.RawMessage)
-	// AskPermission asks the user to decide on a tool call.
-	AskPermission(tool fsm.ToolCall) fsm.PermissionChoice
+	// AskPermission starts a permission prompt. respond must be called
+	// exactly once, either now (plain mode) or later (the TUI's dialog).
+	AskPermission(tool fsm.ToolCall, respond func(fsm.PermissionChoice))
 	// TurnEnded marks a cleanly finished turn.
 	TurnEnded()
 }
@@ -85,6 +86,7 @@ type App struct {
 	streamCancel context.CancelFunc
 	exitAction   fsm.ExitAction
 	exitCommand  string
+	exited       bool
 	// toolInterrupts are the abort channels of running tools, keyed by tool
 	// ID and touched only from the event loop.
 	toolInterrupts map[string]chan struct{}
@@ -131,15 +133,27 @@ func (a *App) Pump() bool {
 		case <-a.idle:
 			return false
 		case event := <-a.events:
-			for _, effect := range a.Fsm.Handle(event) {
-				a.execute(effect)
-				if a.ctx.Err() != nil {
-					return true
-				}
+			a.HandleEvent(event)
+			if a.exited {
+				return true
 			}
 		}
 	}
 }
+
+// HandleEvent feeds one event to the FSM and executes its effects. The
+// bubbletea TUI calls it from Update; Pump calls it in a loop.
+func (a *App) HandleEvent(event fsm.Event) {
+	for _, effect := range a.Fsm.Handle(event) {
+		a.execute(effect)
+	}
+}
+
+// Events is the channel FSM events are queued on.
+func (a *App) Events() <-chan fsm.Event { return a.events }
+
+// Exited reports that an ExitApp effect ran.
+func (a *App) Exited() bool { return a.exited }
 
 // ExitAction and ExitCommand are valid after Pump reports an exit.
 func (a *App) ExitAction() fsm.ExitAction { return a.exitAction }
@@ -150,6 +164,7 @@ func (a *App) execute(effect fsm.Effect) {
 	switch typed := effect.(type) {
 	case fsm.ExitApp:
 		a.exitAction, a.exitCommand = typed.Action, typed.Command
+		a.exited = true
 		a.cancel()
 	case fsm.StartStream:
 		a.startStream(typed)
@@ -350,8 +365,10 @@ func (a *App) checkPermission(effect fsm.CheckPermission) {
 	}
 
 	a.Send(fsm.PermissionResolved{ToolID: effect.ToolID, Response: fsm.ResponseAsk})
-	choice := a.UI.AskPermission(effect.Tool)
-	a.Send(fsm.PermissionUserChoice{ToolID: effect.ToolID, Choice: choice})
+	toolID := effect.ToolID
+	a.UI.AskPermission(effect.Tool, func(choice fsm.PermissionChoice) {
+		a.Send(fsm.PermissionUserChoice{ToolID: toolID, Choice: choice})
+	})
 }
 
 // unavailableOutcome answers a tool call whose executor is not in this build.
