@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/amurru/goatuin/internal/client/conversation"
+	"github.com/amurru/goatuin/internal/client/ellipsis"
 )
 
 // renderEvents renders a slice of the conversation log as plain lines.
@@ -110,9 +111,5 @@ func firstLine(text string) string {
 }
 
 func clip(text string, max int) string {
-	runes := []rune(text)
-	if len(runes) <= max {
-		return text
-	}
-	return string(runes[:max]) + "..."
+	return ellipsis.Ellipsize(text, ellipsis.Bytes(max), ellipsis.End, "...")
 }

@@ -38,3 +38,53 @@ func Truncate(s string, max int) string {
 	}
 	return s
 }
+
+// Width returns the display width of s in terminal columns, where a
+// double-width glyph such as 世 counts as two.
+func Width(s string) int {
+	return uniseg.StringWidth(s)
+}
+
+// FitPrefix returns the byte length of the longest prefix of s whose grapheme
+// clusters cost at most max, as measured by cost. Cuts only between clusters.
+func FitPrefix(s string, max int, cost func(cluster string) int) int {
+	used := 0
+	bytes := 0
+	graphemes := uniseg.NewGraphemes(s)
+	for graphemes.Next() {
+		cluster := graphemes.Str()
+		c := cost(cluster)
+		if used+c > max {
+			break
+		}
+		used += c
+		bytes += len(cluster)
+	}
+	return bytes
+}
+
+// FitSuffix is FitPrefix from the end of s.
+func FitSuffix(s string, max int, cost func(cluster string) int) int {
+	clusters := graphemeClusters(s)
+	used := 0
+	bytes := 0
+	for i := len(clusters) - 1; i >= 0; i-- {
+		c := cost(clusters[i])
+		if used+c > max {
+			break
+		}
+		used += c
+		bytes += len(clusters[i])
+	}
+	return bytes
+}
+
+// graphemeClusters splits s into its clusters.
+func graphemeClusters(s string) []string {
+	var clusters []string
+	graphemes := uniseg.NewGraphemes(s)
+	for graphemes.Next() {
+		clusters = append(clusters, graphemes.Str())
+	}
+	return clusters
+}
