@@ -608,5 +608,10 @@ full upstream test parity (C6-01), fuzz targets (C6-02), and the security review
   does not provide for test code. The TUI is covered by direct Update tests
   and golden frames; the shell protocol by scripted-stdin tests.
 - C6-01 **partial**: the major upstream suites are ported (settings, history,
-  sessions, permissions, skills, FSM, ANSI, diff, store); tools and TUI
-  component tests are the remaining gap.
+  sessions, permissions, skills, FSM, ANSI, diff, store, tool scope and shell
+  coverage); remaining are TUI component tests and scattered tool cases.
+- Module inventory: every upstream module now has a Go counterpart. The
+  `ellipsis` helper was the last missing one (ported with new FitPrefix/
+  FitSuffix/Width primitives in internal/protocol/text).
+- Binary smoke test: the built `bin/atuin-ai` held a real SSE conversation
+  against a fake AI server (status, streamed text, done, prompt returned).
