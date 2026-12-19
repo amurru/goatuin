@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+### Changed
+
+### Deprecated
+
+### Removed
+
+### Fixed
+
+### Security
+
+## [0.3.0] - 2026-12-19
+
+### Added
+
 - **Client TUI parity pass**: the interactive view now follows upstream `atuinsh/atuin-ai` more closely, turn by turn: ` You ` / ` Atuin AI ` / ` System ` labels with turn grouping, markdown text indented like upstream, per-tool views (shell command spinner with a live output viewport, exit code and interrupt/timeout footer; edit/write previews with line-number gutters; grouped file reads and Atuin history searches; server-tool summaries), suggested-command details with danger and confidence notes, a titled input panel with contextual footer hints, the model status bar, the `Responded in ...` line and its tip, the `/model` picker, slash suggestions styled like upstream (top four, underlined match, `[Tab] Insert`), upstream's `/help` text, and upstream key semantics (no slash-menu cursor; Esc cancels or exits). Behavior was aligned too: Tab accepts the top suggestion without appending a space, Up/Down recall when the editor cursor cannot move (including slash invocations and skill messages, restoring the draft), the picker cursor resets on open, and unknown commands report the full input. The remaining differences are widget-level: Bubble Tea/Lip Gloss instead of ratatui/eye-declare.
 - **Client: markdown rendering in the TUI**: assistant text - both the live stream and committed turns - is rendered as markdown with glamour instead of printed raw: headings, lists, quotes, tables, bold/italic, inline code, links and fenced code blocks with syntax highlighting, wrapped to the terminal width. The renderer is memoized per width because `View` runs on every spinner tick, and a width change rebuilds it. Line mode (`--plain` and piped invocations) still streams raw text so scripts and hooks stay machine-readable. Covered by markdown unit tests and a golden view.
 - **Client pty harness (C3-09/C4-03)**: `internal/client/tuitest` drives the built `atuin-ai` binary through a real pty (80x24) against a fake AI server - the TUI renders, a typed message is submitted, the streamed answer is asserted, and Ctrl+D exits. The package is test-only (no production files) and is the third allowlisted execution site, per ADR 0020's 2026-12-19 amendment; `github.com/creack/pty` is a test dependency.
