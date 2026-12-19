@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Client: `/undo`**: the TUI lists the files the agent changed this session and restores one or all of them from the pre-edit snapshots, after a diff preview and an explicit confirmation. Files the agent created are deleted on undo (the manifest records `created` tombstones), a file that changed on disk since the agent last saw it is flagged and the confirmation defaults to Cancel (the action reads "Restore anyway"), and restored entries stay in the list so undo can be repeated. Snapshot session directories with no activity for 30 days are pruned at startup, never the current session. Documented in `docs/CLIENT.md`.
+
 ### Changed
 
 ### Deprecated
@@ -17,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Client: snapshots after `/new`**: the snapshot store stayed pinned to the archived session's directory, so files edited after `/new` were backed up into the old session and would not appear in the new session's undo list. The store now follows the active session.
 - **Client: TUI with a redirected stdin**: pressing `?` from the shell widget could fail with `bubbletea: could not create cancelable reader: add reader to epoll interest list` when stdin was a non-terminal descriptor (a redirected file), even though the keyboard was still on the controlling terminal. The TUI now opens `/dev/tty` for input when stdin is not a terminal, and falls back to line mode when no terminal is available. Covered by a pty regression test that starts the binary with a regular file as stdin.
 
 ### Security

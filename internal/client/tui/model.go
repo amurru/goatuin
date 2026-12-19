@@ -111,6 +111,7 @@ type Model struct {
 	permission   *permissionPrompt
 	pickerCursor int
 	spinner      int
+	undo         *undoState
 
 	slashCommands []SlashCommand
 
@@ -204,6 +205,7 @@ func New(options Options) *Model {
 		{Name: "help", Description: "Show help information", Builtin: true},
 		{Name: "model", Description: "Select the AI model to use for this and future sessions", Builtin: true},
 		{Name: "new", Description: "Start a new conversation, archiving the current one", Builtin: true},
+		{Name: "undo", Description: "Restore a file the agent changed this session", Builtin: true},
 	}
 	for _, skill := range options.Skills {
 		commands = append(commands, SlashCommand{Name: skill.Name, Description: skill.Description})
@@ -292,6 +294,8 @@ func (m *Model) View() tea.View {
 		builder.WriteString(m.renderPermission())
 	case picker != nil && picker.List != nil:
 		builder.WriteString(m.renderPicker(picker))
+	case m.undo != nil:
+		builder.WriteString(m.renderUndo())
 	default:
 		if picker != nil && picker.Loading {
 			builder.WriteString("\n")
@@ -405,6 +409,9 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 
 	if m.permission != nil {
 		return m.handlePermissionKey(key)
+	}
+	if m.undo != nil {
+		return m.handleUndoKey(key)
 	}
 	if m.app != nil && m.app.Fsm.Ctx.ModelPicker != nil && m.app.Fsm.Ctx.ModelPicker.List != nil {
 		return m.handlePickerKey(key)
@@ -574,6 +581,8 @@ func (m *Model) runSlash(value string) tea.Cmd {
 		m.responded = nil
 		m.tip = nil
 		m.app.Send(fsm.NewSession{})
+	case "undo":
+		m.openUndo()
 	default:
 		for _, command := range m.slashCommands {
 			if command.Name == name && !command.Builtin {

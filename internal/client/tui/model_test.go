@@ -122,7 +122,7 @@ func modelWithInput(value string) *Model {
 
 func TestSlashSuggestions(t *testing.T) {
 	m := modelWithInput("/")
-	if got := m.slashSuggestions(); len(got) != 3 {
+	if got := m.slashSuggestions(); len(got) != 4 {
 		t.Fatalf("suggestions = %v", got)
 	}
 	m = modelWithInput("/mo")
@@ -483,7 +483,7 @@ func TestWrapStyled(t *testing.T) {
 // suggestion cursor, Tab takes the top match.
 func TestSlashTabAcceptsFirstSuggestion(t *testing.T) {
 	m := modelWithInput("/")
-	if got := m.slashSuggestions(); len(got) != 3 {
+	if got := m.slashSuggestions(); len(got) != 4 {
 		t.Fatalf("suggestions = %v", got)
 	}
 	m.handleKey(key(tea.KeyTab))

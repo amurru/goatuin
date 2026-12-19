@@ -1,0 +1,10 @@
+
+  Restore model.go?
+  This file changed on disk since the agent last saw it.
+   1  func one() {
+   2 -    return 1
+   2 +    return 2
+   3  }
+    Restore anyway
+    Cancel
+  [Esc] Back

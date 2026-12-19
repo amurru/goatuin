@@ -33,6 +33,7 @@ The `atuin-ai` client is a Go port of `atuinsh/atuin-ai` at commit
 | Persistence | PB | Synchronous in the line-mode driver rather than a separate actor; write order is preserved. |
 | Invocation ID | PC | A fresh session shares one ID between the FSM and the session manager; upstream generates two. |
 | Model picker after an error | PC | Opened from the Error state as well as Idle (upstream only Idle), so a broken model can be replaced before retrying. |
+| `/undo` command | PC | Not in upstream: the TUI lists the session's pre-edit file snapshots and restores one file or all of them after a diff preview and an explicit confirmation. Files the agent created are deleted. Snapshot session directories are pruned after 30 days. |
 
 ## Pinned reference and supported wire protocol
 

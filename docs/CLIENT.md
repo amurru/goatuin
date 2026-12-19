@@ -62,8 +62,19 @@ line-mode fallback (also used automatically for pipes and scripts).
 Keys in the TUI: Enter sends, Shift+Enter adds a line, Tab completes the top
 slash command or inserts the suggested command, Esc cancels a generation (or
 exits at an idle prompt), Ctrl+C interrupts a running tool or quits, Ctrl+D
-quits an empty prompt. `/help`, `/model`, `/new` and `/<skill>` are available;
-`?` at an empty prompt opens the agent from the shell widget.
+quits an empty prompt. `/help`, `/model`, `/new`, `/undo` and `/<skill>` are
+available; `?` at an empty prompt opens the agent from the shell widget.
+
+## Undo
+
+`/undo` lists the files the agent changed this session and restores one (or
+all of them) after a diff preview and an explicit confirmation. Backups are
+taken before the first change to each file, so an undo returns a file to how
+it was at the start of the session, not to the previous turn. Files the agent
+created are deleted on undo. A file that changed on disk since the agent last
+saw it is flagged in the confirmation, which then defaults to Cancel. The
+agent notices the restored file as changed and re-reads it before its next
+edit.
 
 ## What it can do
 
@@ -103,7 +114,9 @@ Conversations are stored in Atuin's data directory
 (`~/.atuin/data/ai_sessions.db`, or the legacy `~/.local/share/atuin` while it
 exists), in the same schema as the Rust client - so an existing installation
 keeps its history and both clients can read the database in turn. Snapshots of
-files before they are edited live under `ai/snapshots/<session>/`. Logs are
+files before they are edited live under `ai/snapshots/<session>/`; session
+directories with no snapshot activity for 30 days are pruned at startup (the
+current session is never pruned). Logs are
 `atuin-ai.log.<date>` in `~/.atuin/logs`, rotated daily, four kept, user-only
 readable.
 
