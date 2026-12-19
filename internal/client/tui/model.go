@@ -354,6 +354,11 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		}
 		return tea.Quit
 	case "enter":
+		// A failed turn offers retry: the model may have been switched first.
+		if m.app != nil && m.app.Fsm.State.IsError() && strings.TrimSpace(m.input.Value()) == "" {
+			m.app.Send(fsm.Retry{})
+			return nil
+		}
 		if m.app != nil && m.app.Fsm.State.IsIdle() && m.app.Fsm.State.Confirmation != nil {
 			m.app.Send(fsm.ExecuteCommand{})
 			return nil
@@ -660,8 +665,11 @@ func (m *Model) renderTail() string {
 	return strings.Join(lines, "\n")
 }
 
-// renderStatus is the spinner/status line of an active turn.
+// renderStatus is the spinner/status line of an active turn, or the error.
 func (m *Model) renderStatus() string {
+	if m.app != nil && m.app.Fsm.State.IsError() {
+		return errorStyle.Render("Error: "+m.app.Fsm.State.Err) + "\n"
+	}
 	if m.app == nil || !m.app.Fsm.State.IsTurn() {
 		if m.status != "" {
 			defer func() { m.status = "" }()
@@ -698,6 +706,8 @@ func (m *Model) renderInput() string {
 func (m *Model) renderHints() string {
 	var hint string
 	switch {
+	case m.app != nil && m.app.Fsm.State.IsError():
+		hint = "[Enter] retry  [Esc] exit  -  type /model to switch models"
 	case m.inTurn():
 		hint = "[Esc] cancel  [Ctrl+C] interrupt  [Ctrl+D] quit"
 	case m.app != nil && m.app.Fsm.State.IsIdle() && m.app.Fsm.State.Confirmation != nil:

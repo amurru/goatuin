@@ -1019,3 +1019,38 @@ func TestSelectedModelSurvivesNewSession(t *testing.T) {
 		t.Fatalf("model = %v cache = %+v", f.Ctx.Model, f.Ctx.ModelsCache)
 	}
 }
+
+// TestModelPickerWorksAfterAStreamError: a failed turn must not lock the user
+// out of switching models - /model opens and selects from the Error state, and
+// a retry then uses the new model.
+func TestModelPickerWorksAfterAStreamError(t *testing.T) {
+	f := newFsm()
+	f.Handle(UserSubmit{Message: "hello"})
+	f.Handle(StreamStarted{})
+	f.Handle(StreamError{Message: "the model is broken"})
+	if !f.State.IsError() {
+		t.Fatalf("state = %+v, want Error", f.State)
+	}
+
+	effects := f.Handle(OpenModelPicker{})
+	if f.Ctx.ModelPicker == nil || !f.Ctx.ModelPicker.Loading {
+		t.Fatalf("picker = %+v", f.Ctx.ModelPicker)
+	}
+	if !hasEffect[FetchModels](effects) {
+		t.Fatalf("effects = %#v", effects)
+	}
+
+	f.Handle(ModelListLoaded{List: modelList()})
+	f.Handle(ModelSelected{Alias: "deep"})
+
+	if f.Ctx.Model == nil || *f.Ctx.Model != "deep" {
+		t.Fatalf("model = %v", f.Ctx.Model)
+	}
+	if f.Ctx.ModelPicker != nil {
+		t.Fatalf("picker stayed open: %+v", f.Ctx.ModelPicker)
+	}
+	// The error state survives so the user can retry with the new model.
+	if !f.State.IsError() {
+		t.Fatalf("state = %+v", f.State)
+	}
+}

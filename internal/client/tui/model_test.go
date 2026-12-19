@@ -389,3 +389,31 @@ func TestTypingDisarmsCommandExecution(t *testing.T) {
 		t.Fatal("typed Enter executed the suggestion")
 	}
 }
+
+func TestErrorStateOffersRetryAndShowsMessage(t *testing.T) {
+	machine := fsm.New(nil, "inv")
+	machine.State = fsm.AgentState{Kind: fsm.StateError, Err: "the model is broken"}
+	app := &driver.App{Fsm: machine}
+	app.Start(context.Background())
+	defer app.Close()
+
+	m := New(Options{})
+	m.app = app
+	m.width, m.height = 80, 24
+	m.layout()
+	m.input.Focus()
+
+	if view := stripANSI(m.View().Content); !strings.Contains(view, "the model is broken") {
+		t.Fatalf("view does not show the error:\n%s", view)
+	}
+
+	m.handleKey(key(tea.KeyEnter))
+	select {
+	case event := <-app.Events():
+		if _, ok := event.(fsm.Retry); !ok {
+			t.Fatalf("event = %#v, want Retry", event)
+		}
+	default:
+		t.Fatal("no retry event queued")
+	}
+}

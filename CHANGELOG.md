@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Client: switching models after a failed turn**: once a turn errored, `/model` did nothing (the FSM only handled the picker from the Idle state) and the inline TUI had no way back except quitting. `/model` now opens and selects from the Error state too, Esc closes an open picker instead of exiting, Enter on an empty prompt retries the failed turn with the (possibly new) model, and the TUI renders the error message with a retry hint. Covered by FSM and TUI tests (`TestModelPickerWorksAfterAStreamError`, `TestErrorStateOffersRetryAndShowsMessage`).
+
 ### Security
 
 ## [0.2.2] - 2026-12-13

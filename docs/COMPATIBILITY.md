@@ -32,6 +32,7 @@ The `atuin-ai` client is a Go port of `atuinsh/atuin-ai` at commit
 | Skill commands in the TUI | PC | Declined with an explanation instead of confirmed, until the dialog exists; `--plain` asks on the terminal. |
 | Persistence | PB | Synchronous in the line-mode driver rather than a separate actor; write order is preserved. |
 | Invocation ID | PC | A fresh session shares one ID between the FSM and the session manager; upstream generates two. |
+| Model picker after an error | PC | Opened from the Error state as well as Idle (upstream only Idle), so a broken model can be replaced before retrying. |
 
 ## Pinned reference and supported wire protocol
 

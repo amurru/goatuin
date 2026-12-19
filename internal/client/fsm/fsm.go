@@ -60,7 +60,9 @@ func (f *AgentFsm) Handle(event Event) []Effect {
 			return nil
 		}
 	case OpenModelPicker:
-		if f.State.IsIdle() {
+		// Also from Error: a failed turn must not lock the user out of
+		// switching models before a retry.
+		if f.State.IsIdle() || f.State.IsError() {
 			if f.Ctx.ModelsCache != nil {
 				f.Ctx.ModelPicker = &ModelPicker{List: f.Ctx.ModelsCache}
 				return nil
@@ -69,7 +71,7 @@ func (f *AgentFsm) Handle(event Event) []Effect {
 			return []Effect{FetchModels{}}
 		}
 	case ModelSelected:
-		if f.State.IsIdle() {
+		if f.State.IsIdle() || f.State.IsError() {
 			return f.modelSelected(e.Alias)
 		}
 	case SkillLoaded:
@@ -235,6 +237,10 @@ func (f *AgentFsm) cancel() []Effect {
 	case f.State.IsTurn():
 		return f.cancelTurn()
 	case f.State.IsError():
+		if f.Ctx.ModelPicker != nil {
+			f.Ctx.ModelPicker = nil
+			return nil
+		}
 		return []Effect{ExitApp{Action: ExitCancel}}
 	}
 	return nil
