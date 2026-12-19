@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -226,10 +227,14 @@ func TestParseInlineCommandRange(t *testing.T) {
 	}
 }
 
-// fakeRunner records commands and returns a marker.
+// fakeRunner records commands and returns a marker. Interpolate runs the
+// commands in parallel, so the recording is mutex-guarded.
 func fakeRunner(seen *[]string) Runner {
+	var mutex sync.Mutex
 	return func(_ context.Context, _, command string) string {
+		mutex.Lock()
 		*seen = append(*seen, command)
+		mutex.Unlock()
 		return "<" + command + ">"
 	}
 }
