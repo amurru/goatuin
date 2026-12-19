@@ -2,10 +2,13 @@ package snapshots
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSanitizePath(t *testing.T) {
@@ -210,4 +213,239 @@ func TestSnapshotStore(t *testing.T) {
 			}
 		}
 	})
+}
+
+func fixedClock(at time.Time) func() time.Time {
+	return func() time.Time { return at }
+}
+
+func TestEntries(t *testing.T) {
+	store, _ := openStore(t)
+	at := time.Date(2026, 12, 19, 10, 30, 0, 0, time.UTC)
+	store.WithClock(fixedClock(at))
+
+	if _, err := store.EnsureSnapshot("/work/b.go", []byte("bb")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnsureSnapshot("/work/a.go", []byte("a")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnsureTombstone("/work/new.go"); err != nil {
+		t.Fatal(err)
+	}
+
+	entries := store.Entries()
+	if len(entries) != 3 {
+		t.Fatalf("entries = %v", entries)
+	}
+	wantPaths := []string{"/work/a.go", "/work/b.go", "/work/new.go"}
+	for i, entry := range entries {
+		if entry.OriginalPath != wantPaths[i] {
+			t.Fatalf("entry %d path = %q, want %q", i, entry.OriginalPath, wantPaths[i])
+		}
+		if !entry.SnapshotAt.Equal(at) {
+			t.Fatalf("entry %d time = %v, want %v", i, entry.SnapshotAt, at)
+		}
+	}
+	if entries[0].SizeBytes != 1 || entries[1].SizeBytes != 2 || entries[2].SizeBytes != 0 {
+		t.Fatalf("sizes = %d, %d, %d", entries[0].SizeBytes, entries[1].SizeBytes, entries[2].SizeBytes)
+	}
+	if entries[0].Created || entries[1].Created || !entries[2].Created {
+		t.Fatalf("created flags = %v, %v, %v", entries[0].Created, entries[1].Created, entries[2].Created)
+	}
+}
+
+func TestRestore(t *testing.T) {
+	t.Run("writes the snapshot back over later changes", func(t *testing.T) {
+		store, _ := openStore(t)
+		path := filepath.Join(t.TempDir(), "config.toml")
+		original := []byte("[key]\nvalue = 1\n")
+		if err := os.WriteFile(path, original, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.EnsureSnapshot(path, original); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("broken by the agent"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Restore(path); err != nil {
+			t.Fatal(err)
+		}
+		if data, _ := os.ReadFile(path); string(data) != string(original) {
+			t.Fatalf("content = %q", data)
+		}
+	})
+
+	t.Run("missing snapshot file", func(t *testing.T) {
+		store, _ := openStore(t)
+		path := filepath.Join(t.TempDir(), "gone.txt")
+		if _, err := store.EnsureSnapshot(path, []byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(store.SessionDir(), SanitizePath(path))); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Restore(path); err == nil {
+			t.Fatal("restored without a snapshot file")
+		}
+	})
+
+	t.Run("unknown path", func(t *testing.T) {
+		store, _ := openStore(t)
+		if err := store.Restore("/not/snapshotted"); err == nil {
+			t.Fatal("restored an unknown path")
+		}
+	})
+
+	t.Run("created file is removed", func(t *testing.T) {
+		store, _ := openStore(t)
+		path := filepath.Join(t.TempDir(), "new.txt")
+		created, err := store.EnsureTombstone(path)
+		if err != nil || !created {
+			t.Fatalf("created = %v, err = %v", created, err)
+		}
+		if again, err := store.EnsureTombstone(path); err != nil || again {
+			t.Fatalf("second tombstone = %v, err = %v", again, err)
+		}
+		if err := os.WriteFile(path, []byte("written by the agent"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Restore(path); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("file still exists: %v", err)
+		}
+		// Restoring again is a no-op, not an error.
+		if err := store.Restore(path); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestReadSnapshot(t *testing.T) {
+	store, _ := openStore(t)
+	path := "/work/file.go"
+	if _, err := store.EnsureSnapshot(path, []byte("content")); err != nil {
+		t.Fatal(err)
+	}
+	if content, err := store.ReadSnapshot(path); err != nil || string(content) != "content" {
+		t.Fatalf("content = %q, err = %v", content, err)
+	}
+	if _, err := store.ReadSnapshot("/work/other.go"); err == nil {
+		t.Fatal("read an unknown path")
+	}
+	if _, err := store.EnsureTombstone("/work/created.go"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ReadSnapshot("/work/created.go"); !errors.Is(err, ErrCreated) {
+		t.Fatalf("created read err = %v", err)
+	}
+}
+
+func TestRestoreAll(t *testing.T) {
+	store, _ := openStore(t)
+	at := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	store.WithClock(fixedClock(at))
+
+	dir := t.TempDir()
+	first := filepath.Join(dir, "first.txt")
+	second := filepath.Join(dir, "second.txt")
+	for _, path := range []string{first, second} {
+		if err := os.WriteFile(path, []byte("original"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.EnsureSnapshot(first, []byte("original")); err != nil {
+		t.Fatal(err)
+	}
+	store.WithClock(fixedClock(at.Add(time.Hour)))
+	if _, err := store.EnsureSnapshot(second, []byte("original")); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{first, second} {
+		if err := os.WriteFile(path, []byte("changed"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	restored, failures := store.RestoreAll()
+	if len(failures) != 0 {
+		t.Fatalf("failures = %v", failures)
+	}
+	if len(restored) != 2 || restored[0] != second || restored[1] != first {
+		t.Fatalf("restored = %v, want newest first", restored)
+	}
+	for _, path := range []string{first, second} {
+		if data, _ := os.ReadFile(path); string(data) != "original" {
+			t.Fatalf("%s content = %q", path, data)
+		}
+	}
+
+	// A missing snapshot file fails only that entry.
+	if err := os.Remove(filepath.Join(store.SessionDir(), SanitizePath(first))); err != nil {
+		t.Fatal(err)
+	}
+	restored, failures = store.RestoreAll()
+	if len(restored) != 1 || len(failures) != 1 {
+		t.Fatalf("restored = %v, failures = %v", restored, failures)
+	}
+}
+
+func TestPruneSessions(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	openSession := func(name string, at time.Time) *Store {
+		store, err := Open(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return store.WithClock(fixedClock(at))
+	}
+
+	old := openSession("old-session", now.Add(-40*24*time.Hour))
+	if _, err := old.EnsureSnapshot("/work/old.go", []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	recent := openSession("recent-session", now.Add(-24*time.Hour))
+	if _, err := recent.EnsureSnapshot("/work/recent.go", []byte("recent")); err != nil {
+		t.Fatal(err)
+	}
+	current := openSession("current-session", now.Add(-60*24*time.Hour))
+	if _, err := current.EnsureSnapshot("/work/current.go", []byte("current")); err != nil {
+		t.Fatal(err)
+	}
+	corrupt := filepath.Join(root, "corrupt-session")
+	if err := os.MkdirAll(corrupt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(corrupt, "manifest.json"), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Age the directories themselves, so only the manifest times or the
+	// parse guard decide.
+	aged := now.Add(-40 * 24 * time.Hour)
+	for _, dir := range []string{"old-session", "current-session", "corrupt-session"} {
+		if err := os.Chtimes(filepath.Join(root, dir), aged, aged); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	removed, err := current.WithClock(fixedClock(now)).PruneSessions(DefaultRetention)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 1 || removed[0] != filepath.Join(root, "old-session") {
+		t.Fatalf("removed = %v", removed)
+	}
+	for _, name := range []string{"recent-session", "current-session", "corrupt-session"} {
+		if _, err := os.Stat(filepath.Join(root, name)); err != nil {
+			t.Fatalf("%s was pruned: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "old-session")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("old session still exists: %v", err)
+	}
 }

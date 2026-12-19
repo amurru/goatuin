@@ -33,7 +33,8 @@ type Executor struct {
 type SkillLoader func(name string, arguments *string) (string, error)
 
 // snapshotBeforeChange backs up the original content of a file about to be
-// modified. A missing file has nothing to back up.
+// modified. A missing file is recorded as a tombstone, so undo can remove a
+// file the agent creates.
 func (e *Executor) snapshotBeforeChange(path string) error {
 	if e.Snapshot == nil {
 		return nil
@@ -41,7 +42,8 @@ func (e *Executor) snapshotBeforeChange(path string) error {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil
+			_, err = e.Snapshot.EnsureTombstone(path)
+			return err
 		}
 		return err
 	}

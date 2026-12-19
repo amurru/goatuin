@@ -214,6 +214,16 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var snapshotStore *snapshots.Store
 	if store, err := snapshots.Open(filepath.Join(snapshotsDir(loaded.DataDir), manager.SessionID())); err == nil {
 		snapshotStore = store
+		// Bound the on-disk backups; the current session is never pruned.
+		if removed, err := store.PruneSessions(snapshots.DefaultRetention); err != nil {
+			fmt.Fprintf(logWriter, "atuin-ai: failed pruning snapshots: %v\n", err)
+		} else {
+			for _, dir := range removed {
+				fmt.Fprintf(logWriter, "atuin-ai: pruned snapshots older than %s: %s\n", snapshots.DefaultRetention, dir)
+			}
+		}
+	} else {
+		fmt.Fprintf(logWriter, "atuin-ai: snapshots unavailable: %v\n", err)
 	}
 
 	globalPermissions, _ := permissions.GlobalPermissionsPath()
