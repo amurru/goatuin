@@ -1,8 +1,13 @@
-Permission needed
-read_file wants to Read.
+ You 
+  clean up the build dir
 
-> Allow
-  Always allow in this workspace
-  Always allow
-  Deny
-[Up/Down] choose  [Enter] confirm  [Esc] deny
+ Atuin AI 
+  I'll remove the stale output.
+
+  ⠋ Running: rm -rf build
+
+  Atuin AI would like to write to: /tmp/notes.md
+    Allow
+    Allow this file for this session
+    Always allow
+    Deny

@@ -1,0 +1,20 @@
+  ... 1 earlier line
+  show me markdown
+
+ Atuin AI 
+  Heading
+  
+  Some bold text and inline code.
+  
+  • first
+  • second
+
+  fmt.Println("hi")
+  
+
+  ⠋ Thinking
+
+╭─ Generate a command or ask a question ──────────────────────────── Atuin AI ─╮
+│ Type a message...                                                            │
+╰─ [Esc] Cancel ───────────────────────────────────────────────────────────────╯
+ Model: default (/model to change)

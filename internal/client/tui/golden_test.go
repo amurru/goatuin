@@ -67,10 +67,28 @@ func TestGoldenViews(t *testing.T) {
 		golden(t, "streaming", stripANSI(m.View().Content))
 	})
 
+	t.Run("markdown", func(t *testing.T) {
+		machine := fsm.New(nil, "inv")
+		machine.State = fsm.AgentState{Kind: fsm.StateTurn, Stream: fsm.PhaseStreaming}
+		machine.Ctx.Events = []conversation.Event{
+			conversation.UserMessage{Content: "show me markdown"},
+			conversation.Text{Content: "# Heading\n\nSome **bold** text and `inline code`.\n\n- first\n- second"},
+		}
+		machine.Ctx.CurrentResponse = "```go\nfmt.Println(\"hi\")\n```"
+		m := newSized(&driver.App{Fsm: machine})
+		golden(t, "markdown", stripANSI(m.View().Content))
+	})
+
 	t.Run("permission", func(t *testing.T) {
-		m := newSized(&driver.App{Fsm: fsm.New(nil, "inv")})
+		machine := fsm.New(nil, "inv")
+		machine.Ctx.Events = []conversation.Event{
+			conversation.UserMessage{Content: "clean up the build dir"},
+			conversation.Text{Content: "I'll remove the stale output."},
+			conversation.ToolCall{ID: "t1", Name: "execute_shell_command", Input: []byte(`{"command":"rm -rf build"}`)},
+		}
+		m := newSized(&driver.App{Fsm: machine})
 		m.permission = &permissionPrompt{
-			tool:    fakeTool{name: "read_file", rule: "Read"},
+			tool:    fakeFileTool{name: "write_file", rule: "Write", path: "/tmp/notes.md"},
 			respond: func(fsm.PermissionChoice) {},
 		}
 		golden(t, "permission", stripANSI(m.View().Content))
@@ -98,6 +116,9 @@ func TestGoldenViews(t *testing.T) {
 
 	t.Run("tool preview", func(t *testing.T) {
 		machine := fsm.New(nil, "inv")
+		machine.Ctx.Events = []conversation.Event{
+			conversation.ToolCall{ID: "t1", Name: "execute_shell_command", Input: []byte(`{"command":"make test"}`)},
+		}
 		manager := machine.Ctx.Tools
 		manager.Insert("t1", fakeTool{name: "execute_shell_command", rule: "Shell"})
 		tracked, _ := manager.Get("t1")

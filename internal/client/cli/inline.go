@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/amurru/goatuin/internal/client/aiclient"
@@ -239,9 +238,9 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	for i, summary := range skillSummaries {
 		wireSkills[i] = aiclient.SkillSummary{Name: summary.Name, Description: summary.Description}
 	}
-	skillNames := make([]string, 0, len(skillRegistry.All()))
+	skillCommands := make([]tui.SkillCommand, 0, len(skillRegistry.All()))
 	for _, skill := range skillRegistry.All() {
-		skillNames = append(skillNames, skill.Name)
+		skillCommands = append(skillCommands, tui.SkillCommand{Name: skill.Name, Description: skill.Description})
 	}
 
 	// Running commands embedded in a skill needs the user's confirmation.
@@ -283,6 +282,7 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		Executor:              executor,
 		Skills:                wireSkills,
 		SkillsOverflow:        skillOverflow,
+		SkillRunsCommands:     skillRegistry.RunsCommands,
 	}
 
 	resumeNotice := ""
@@ -296,9 +296,9 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	if !*plain && isTerminal(stdout) {
-		executor.Skills = makeSkillLoader(func(string) (bool, error) {
-			return false, errors.New("skills that run commands need confirmation; use `atuin-ai inline --plain` for now")
-		})
+		// The tool permission prompt is the confirmation for a skill that
+		// embeds commands (its LoadSkill prompt says so), as upstream.
+		executor.Skills = makeSkillLoader(func(string) (bool, error) { return true, nil })
 		var tipRotation *tui.TipRotation
 		if capabilityEnabled(loaded.AI.Tips) {
 			tipRotation = tui.NewTipRotation()
@@ -306,7 +306,7 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		model := tui.New(tui.Options{
 			InitialPrompt: fs.Arg(0),
 			ResumeNotice:  resumeNotice,
-			Skills:        skillNames,
+			Skills:        skillCommands,
 			Tips:          tipRotation,
 			ProjectScope:  permissions.DetectProjectScope(vcsRootPtr, loaded.Home, cwd),
 			TipContext: tui.TipContext{
@@ -332,11 +332,9 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	// --- Line mode ---
 	plainUI := newPlainUI(reader, stdout, *hook)
-	executor.Skills = makeSkillLoader(func(question string) (bool, error) {
-		fmt.Fprint(stdout, "\n"+question)
-		answer, ok := plainUI.readLine()
-		return ok && strings.HasPrefix(strings.ToLower(trimSpace(answer)), "y"), nil
-	})
+	// As in the TUI, the tool permission prompt already confirmed a skill
+	// that embeds commands.
+	executor.Skills = makeSkillLoader(func(string) (bool, error) { return true, nil })
 
 	app := driver.New(machine, api, manager, driveConfig, plainUI)
 	app.Log = logWriter

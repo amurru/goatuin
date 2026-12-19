@@ -125,7 +125,7 @@ func TestTUIRoundTrip(t *testing.T) {
 	go func() { _, _ = io.Copy(output, terminal) }()
 
 	// The TUI renders its input box before reading keys.
-	waitFor(t, output, "Ask Atuin anything", 10*time.Second)
+	waitFor(t, output, "Type a message", 10*time.Second)
 
 	if _, err := terminal.Write([]byte("hello there\r")); err != nil {
 		t.Fatal(err)

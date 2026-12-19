@@ -182,6 +182,13 @@ func (c ShellCall) ResolvedFilePath() (string, bool)     { return "", false }
 func (c HistoryCall) ResolvedFilePath() (string, bool)   { return "", false }
 func (c LoadSkillCall) ResolvedFilePath() (string, bool) { return "", false }
 
+func (c ReadCall) DisplayTarget() string      { return c.Path }
+func (c EditCall) DisplayTarget() string      { return c.Path }
+func (c WriteCall) DisplayTarget() string     { return c.Path }
+func (c ShellCall) DisplayTarget() string     { return c.Command }
+func (c HistoryCall) DisplayTarget() string   { return c.Query }
+func (c LoadSkillCall) DisplayTarget() string { return c.SkillName }
+
 func (c ShellCall) ShellTimeout() (time.Duration, bool) {
 	return time.Duration(c.TimeoutSecs) * time.Second, true
 }
@@ -373,6 +380,7 @@ type toolCall interface {
 	Capability() string
 	RuleName() string
 	ResolvedFilePath() (string, bool)
+	DisplayTarget() string
 	ShellTimeout() (time.Duration, bool)
 	MatchesRule(rule permissions.Rule) bool
 	AllCoveredBy(rules []permissions.Rule) bool

@@ -62,6 +62,10 @@ type Config struct {
 	EditPermissions *editpermissions.Cache
 	// ProjectRoot anchors the project permissions file (VCS root or cwd).
 	ProjectRoot string
+	// SkillRunsCommands reports whether a skill embeds shell commands.
+	// Text-only skills load without asking; ones that run commands go
+	// through the permission resolver. Nil treats every skill as text-only.
+	SkillRunsCommands func(name string) bool
 	// GlobalPermissionsFile is ~/.atuin/permissions.ai.toml.
 	GlobalPermissionsFile string
 	// Executor runs the client tools. Nil answers every tool call with an
@@ -346,23 +350,10 @@ func (a *App) scheduleTimeout(effect fsm.ScheduleTimeout) {
 	})
 }
 
-// checkPermission resolves a tool call through the rule files, the session
-// grants, and finally the user.
+// checkPermission resolves a tool call through the session grants, the
+// skill fast path, the rule files, and finally the user. The order matches
+// upstream: yolo and session grants bypass the rules.
 func (a *App) checkPermission(effect fsm.CheckPermission) {
-	verdict := permissions.CheckAsk
-	if a.Config.Resolver != nil {
-		verdict = a.Config.Resolver.Check(effect.Tool)
-	}
-
-	switch verdict {
-	case permissions.CheckAllowed:
-		a.Send(fsm.PermissionResolved{ToolID: effect.ToolID, Response: fsm.ResponseAllowed})
-		return
-	case permissions.CheckDenied:
-		a.Send(fsm.PermissionResolved{ToolID: effect.ToolID, Response: fsm.ResponseDenied})
-		return
-	}
-
 	if a.Config.Yolo {
 		a.Send(fsm.PermissionResolved{ToolID: effect.ToolID, Response: fsm.ResponseAllowed})
 		return
@@ -373,12 +364,36 @@ func (a *App) checkPermission(effect fsm.CheckPermission) {
 			return
 		}
 	}
+	// A skill is only text unless it embeds commands, which run as it loads:
+	// only those need permission.
+	if effect.Tool.Name() == "load_skill" && !a.skillRunsCommands(effect.Tool.DisplayTarget()) {
+		a.Send(fsm.PermissionResolved{ToolID: effect.ToolID, Response: fsm.ResponseAllowed})
+		return
+	}
+
+	verdict := permissions.CheckAsk
+	if a.Config.Resolver != nil {
+		verdict = a.Config.Resolver.Check(effect.Tool)
+	}
+	switch verdict {
+	case permissions.CheckAllowed:
+		a.Send(fsm.PermissionResolved{ToolID: effect.ToolID, Response: fsm.ResponseAllowed})
+		return
+	case permissions.CheckDenied:
+		a.Send(fsm.PermissionResolved{ToolID: effect.ToolID, Response: fsm.ResponseDenied})
+		return
+	}
 
 	a.Send(fsm.PermissionResolved{ToolID: effect.ToolID, Response: fsm.ResponseAsk})
 	toolID := effect.ToolID
 	a.UI.AskPermission(effect.Tool, func(choice fsm.PermissionChoice) {
 		a.Send(fsm.PermissionUserChoice{ToolID: toolID, Choice: choice})
 	})
+}
+
+// skillRunsCommands consults the optional skill capability hook.
+func (a *App) skillRunsCommands(name string) bool {
+	return a.Config.SkillRunsCommands != nil && a.Config.SkillRunsCommands(name)
 }
 
 // unavailableOutcome answers a tool call whose executor is not in this build.

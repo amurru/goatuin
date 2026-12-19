@@ -18,7 +18,6 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/amurru/goatuin/internal/client/conversation"
-	"github.com/amurru/goatuin/internal/client/diff"
 	"github.com/amurru/goatuin/internal/client/driver"
 	"github.com/amurru/goatuin/internal/client/fsm"
 	"github.com/amurru/goatuin/internal/client/permissions"
@@ -77,6 +76,12 @@ type SlashCommand struct {
 	Builtin     bool
 }
 
+// SkillCommand is one discovered skill offered as a slash command.
+type SkillCommand struct {
+	Name        string
+	Description string
+}
+
 // Options configures a Model.
 type Options struct {
 	// InitialPrompt is submitted as the first turn, like upstream's
@@ -84,8 +89,8 @@ type Options struct {
 	InitialPrompt string
 	// ResumeNotice is shown above the input when a session was resumed.
 	ResumeNotice string
-	// Skills are the discovered skill names, offered as slash commands.
-	Skills []string
+	// Skills are the discovered skills, offered as slash commands.
+	Skills []SkillCommand
 	// Tips rotates hints under the turn indicator; nil disables them.
 	Tips *TipRotation
 	// TipContext gates tips on the session's state.
@@ -106,45 +111,109 @@ type Model struct {
 	permission   *permissionPrompt
 	pickerCursor int
 	spinner      int
-	status       string
 
 	slashCommands []SlashCommand
-	slashCursor   int
 
-	recall      []string
-	recallIndex int
-	tip         *Tip
+	recall recallState
+	tip    *Tip
+
+	// responded is the finished turn's summary line, cleared when the next
+	// turn starts.
+	responded *responded
+	// turnStartedAt times the running turn for the responded line.
+	turnStartedAt time.Time
+
+	// markdown renders assistant text in the tail and scrollback.
+	markdown markdownRenderer
 
 	// printedIndex is the first event already committed to scrollback.
 	printedIndex int
 	// printPending asks Update to commit the finished turn.
 	printPending bool
-	// quitting stops the program on the next Update.
-	quitting bool
+}
+
+// responded is the post-turn line: how long it took and its tip.
+type responded struct {
+	elapsed time.Duration
+	tip     *Tip
+}
+
+// recallState is readline-style recall of the session's submitted messages.
+// index is -1 while the editor holds the live draft; draft is stashed on
+// entering recall and restored when stepping forward past the newest message.
+type recallState struct {
+	index int
+	draft string
+}
+
+// back steps to an older message, stashing current as the draft on entry.
+func (r *recallState) back(messages []string, current string) (string, bool) {
+	var next int
+	if r.index < 0 {
+		if len(messages) == 0 {
+			return "", false
+		}
+		next = len(messages) - 1
+		r.draft = current
+	} else {
+		if r.index == 0 {
+			return "", false
+		}
+		next = r.index - 1
+	}
+	r.index = next
+	return messages[next], true
+}
+
+// forward steps toward newer messages; past the newest it restores the draft.
+func (r *recallState) forward(messages []string) (string, bool) {
+	if r.index < 0 {
+		return "", false
+	}
+	next := r.index + 1
+	if next >= len(messages) {
+		r.index = -1
+		return r.draft, true
+	}
+	r.index = next
+	return messages[next], true
+}
+
+// reset forgets the position and the draft.
+func (r *recallState) reset() {
+	r.index = -1
+	r.draft = ""
 }
 
 // New builds the model. Attach must provide the driver App before Init.
 func New(options Options) *Model {
 	input := textarea.New()
-	input.Placeholder = "Ask Atuin anything... (Enter to send, Esc to cancel)"
+	input.Placeholder = "Type a message..."
 	input.ShowLineNumbers = false
 	input.Prompt = ""
 	input.CharLimit = 0
+	styles := input.Styles()
+	styles.Focused.Placeholder = lipgloss.NewStyle().Foreground(lipgloss.Color("8")).Italic(true)
+	styles.Blurred.Placeholder = styles.Focused.Placeholder
+	// Upstream draws no highlight behind the cursor line.
+	styles.Focused.CursorLine = lipgloss.NewStyle()
+	styles.Blurred.CursorLine = lipgloss.NewStyle()
+	input.SetStyles(styles)
 
 	commands := []SlashCommand{
 		{Name: "help", Description: "Show help information", Builtin: true},
-		{Name: "model", Description: "Select the AI model for this and future sessions", Builtin: true},
+		{Name: "model", Description: "Select the AI model to use for this and future sessions", Builtin: true},
 		{Name: "new", Description: "Start a new conversation, archiving the current one", Builtin: true},
 	}
 	for _, skill := range options.Skills {
-		commands = append(commands, SlashCommand{Name: skill, Description: "Run the " + skill + " skill"})
+		commands = append(commands, SlashCommand{Name: skill.Name, Description: skill.Description})
 	}
 
 	return &Model{
 		options:       options,
 		input:         input,
 		slashCommands: commands,
-		recallIndex:   0,
+		recall:        recallState{index: -1},
 	}
 }
 
@@ -209,37 +278,46 @@ func (m *Model) View() tea.View {
 	}
 	var builder strings.Builder
 
+	if tail := m.renderTail(); tail != "" {
+		builder.WriteString(tail)
+		builder.WriteString("\n")
+	}
+
+	var picker *fsm.ModelPicker
+	if m.app != nil {
+		picker = m.app.Fsm.Ctx.ModelPicker
+	}
 	switch {
 	case m.permission != nil:
 		builder.WriteString(m.renderPermission())
-	case m.app != nil && m.app.Fsm.Ctx.ModelPicker != nil:
-		builder.WriteString(m.renderPicker())
+	case picker != nil && picker.List != nil:
+		builder.WriteString(m.renderPicker(picker))
 	default:
-		if tail := m.renderTail(); tail != "" {
-			builder.WriteString(tail)
+		if picker != nil && picker.Loading {
+			builder.WriteString("\n")
+			builder.WriteString("  " + toolPendingStyle.Render(m.spinnerGlyph()+" ") + dimStyle.Render("Loading models…"))
 			builder.WriteString("\n")
 		}
-		if m.options.ResumeNotice != "" {
-			builder.WriteString(dimStyle.Render(m.options.ResumeNotice))
-			builder.WriteString("\n")
-		}
-		if m.tip != nil {
-			builder.WriteString(dimStyle.Render("  tip: " + m.tip.Text))
-			builder.WriteString("\n")
-		}
-		builder.WriteString(m.renderStatus())
-		builder.WriteString(m.renderInput())
-		builder.WriteString(m.renderHints())
-		if suggestions := m.slashSuggestions(); len(suggestions) > 0 {
-			builder.WriteString(m.renderSlash(suggestions))
-		}
+		builder.WriteString(m.renderInputArea())
+		builder.WriteString(m.renderSlash(m.slashSuggestions()))
+		builder.WriteString(m.renderStatusBar())
 	}
 	return tea.NewView(builder.String())
 }
 
 // handleEvent feeds one event to the driver and re-arms the reader.
 func (m *Model) handleEvent(event fsm.Event) tea.Cmd {
+	wasBusy := m.inTurn()
 	m.app.HandleEvent(event)
+	// A turn just started: time it and pull its tip, as upstream does when
+	// the FSM goes from idle to busy.
+	if !wasBusy && m.inTurn() {
+		m.turnStartedAt = time.Now()
+		m.responded = nil
+		if m.options.Tips != nil {
+			m.tip = m.options.Tips.Next(&m.options.TipContext)
+		}
+	}
 
 	if m.printPending {
 		m.printPending = false
@@ -269,7 +347,7 @@ func (m *Model) flushPrinted() string {
 	if m.printedIndex > len(events) {
 		m.printedIndex = 0
 	}
-	rendered := renderEvents(events[m.printedIndex:])
+	rendered := renderEvents(events[m.printedIndex:], m.renderContext())
 	m.printedIndex = len(events)
 	return strings.Join(rendered, "\n")
 }
@@ -279,15 +357,12 @@ func (m *Model) inTurn() bool {
 }
 
 func (m *Model) layout() {
-	width := m.width - 4
-	if width < 20 {
-		width = 20
+	width := m.width
+	if width < 24 {
+		width = 24
 	}
-	if width > 120 {
-		width = 120
-	}
-	m.input.SetWidth(width)
-	m.input.SetHeight(3)
+	m.input.SetWidth(width - 4)
+	m.markdown.setWidth(width - 2)
 }
 
 // --- driver.UI implementation ---
@@ -308,12 +383,19 @@ func (m *Model) AskPermission(tool fsm.ToolCall, respond func(fsm.PermissionChoi
 	m.permission = &permissionPrompt{tool: tool, respond: respond}
 }
 
-// TurnEnded commits the finished turn to scrollback and advances the tip.
+// TurnEnded commits the finished turn to scrollback and records its
+// responded line.
 func (m *Model) TurnEnded() {
 	m.printPending = true
-	if m.options.Tips != nil {
-		m.tip = m.options.Tips.Next(&m.options.TipContext)
+	elapsed := time.Duration(0)
+	if !m.turnStartedAt.IsZero() {
+		elapsed = time.Since(m.turnStartedAt)
 	}
+	var tip *Tip
+	if m.tip != nil {
+		tip, m.tip = m.tip, nil
+	}
+	m.responded = &responded{elapsed: elapsed, tip: tip}
 }
 
 // --- keys ---
@@ -324,7 +406,7 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	if m.permission != nil {
 		return m.handlePermissionKey(key)
 	}
-	if m.app != nil && m.app.Fsm.Ctx.ModelPicker != nil {
+	if m.app != nil && m.app.Fsm.Ctx.ModelPicker != nil && m.app.Fsm.Ctx.ModelPicker.List != nil {
 		return m.handlePickerKey(key)
 	}
 
@@ -344,12 +426,8 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 			return tea.Quit
 		}
 	case "esc":
-		if m.inTurn() {
+		if m.app != nil {
 			m.app.Send(fsm.Cancel{})
-			return nil
-		}
-		if m.input.Value() != "" {
-			m.input.Reset()
 			return nil
 		}
 		return tea.Quit
@@ -370,68 +448,51 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		return m.submit()
+	case "r":
+		if m.app != nil && m.app.Fsm.State.IsError() && strings.TrimSpace(m.input.Value()) == "" {
+			m.app.Send(fsm.Retry{})
+			return nil
+		}
 	case "shift+enter", "ctrl+j":
 		m.input.InsertString("\n")
 		return nil
 	case "tab":
-		if suggestion, ok := m.selectedSuggestion(); ok {
-			m.input.SetValue("/" + suggestion.Name + " ")
-			m.slashCursor = 0
+		if suggestions := m.slashSuggestions(); len(suggestions) > 0 {
+			m.input.SetValue("/" + suggestions[0].Name)
 			return nil
 		}
 		if m.app != nil && m.app.Fsm.State.IsIdle() && m.hasSuggestedCommand() {
 			m.app.Send(fsm.InsertCommand{})
-		}
-		return nil
-	case "up":
-		if suggestions := m.slashSuggestions(); len(suggestions) > 0 {
-			m.slashCursor = (m.slashCursor + len(suggestions) - 1) % len(suggestions)
 			return nil
 		}
-		if m.input.Value() == "" {
-			m.recallPrevious()
-			return nil
+	case "up", "down":
+		before := m.input.Cursor()
+		var command tea.Cmd
+		m.input, command = m.input.Update(msg)
+		// A plain Up/Down whose cursor had nowhere to go recalls session
+		// messages instead, like upstream.
+		if sameCursor(before, m.input.Cursor()) {
+			if key == "up" {
+				m.recallBack()
+			} else {
+				m.recallForward()
+			}
 		}
-	case "down":
-		if suggestions := m.slashSuggestions(); len(suggestions) > 0 {
-			m.slashCursor = (m.slashCursor + 1) % len(suggestions)
-			return nil
-		}
-		if m.input.Value() == "" {
-			m.recallNext()
-			return nil
-		}
+		return command
 	}
 
 	var command tea.Cmd
 	m.input, command = m.input.Update(msg)
-	// The suggestion list changes as the user types; keep the selection valid.
-	if suggestions := m.slashSuggestions(); m.slashCursor >= len(suggestions) {
-		m.slashCursor = 0
-	}
 	return command
-}
-
-// selectedSuggestion is the highlighted slash command, when the list is open.
-func (m *Model) selectedSuggestion() (SlashCommand, bool) {
-	suggestions := m.slashSuggestions()
-	if len(suggestions) == 0 {
-		return SlashCommand{}, false
-	}
-	cursor := m.slashCursor
-	if cursor < 0 || cursor >= len(suggestions) {
-		cursor = 0
-	}
-	return suggestions[cursor], true
 }
 
 func (m *Model) handlePermissionKey(key string) tea.Cmd {
 	prompt := m.permission
 	options := permissionOptionsFor(prompt.tool, m.options.ProjectScope)
 	switch key {
-	case "up", "k":
+	case "up":
 		prompt.cursor = (prompt.cursor + len(options) - 1) % len(options)
-	case "down", "j":
+	case "down":
 		prompt.cursor = (prompt.cursor + 1) % len(options)
 	case "enter":
 		if prompt.cursor >= len(options) {
@@ -442,9 +503,10 @@ func (m *Model) handlePermissionKey(key string) tea.Cmd {
 	case "esc":
 		m.permission = nil
 		prompt.respond(fsm.ChoiceDeny)
-	case "y":
+	case "ctrl+c":
 		m.permission = nil
-		prompt.respond(fsm.ChoiceAllow)
+		prompt.respond(fsm.ChoiceDeny)
+		return tea.Quit
 	}
 	return nil
 }
@@ -459,11 +521,13 @@ func (m *Model) handlePickerKey(key string) tea.Cmd {
 	}
 	count := len(picker.List.Models)
 	switch key {
-	case "up", "k":
+	case "ctrl+c":
+		return tea.Quit
+	case "up":
 		if count > 0 {
 			m.pickerCursor = (m.pickerCursor + count - 1) % count
 		}
-	case "down", "j":
+	case "down":
 		if count > 0 {
 			m.pickerCursor = (m.pickerCursor + 1) % count
 		}
@@ -487,12 +551,11 @@ func (m *Model) submit() tea.Cmd {
 	if value == "" {
 		return nil
 	}
+	m.recall.reset()
 	if strings.HasPrefix(value, "/") {
 		m.input.Reset()
 		return m.runSlash(value)
 	}
-	m.recall = append(m.recall, value)
-	m.recallIndex = len(m.recall)
 	m.input.Reset()
 	m.app.Send(fsm.UserSubmit{Message: value})
 	return nil
@@ -503,13 +566,14 @@ func (m *Model) runSlash(value string) tea.Cmd {
 	name, args, _ := strings.Cut(body, " ")
 	switch name {
 	case "help":
-		m.app.Send(fsm.SlashCommand{Command: "/help", Content: helpText})
+		m.app.Send(fsm.SlashCommand{Command: "/help", Content: m.helpText()})
 	case "model":
+		m.pickerCursor = 0
 		m.app.Send(fsm.OpenModelPicker{})
 	case "new":
+		m.responded = nil
+		m.tip = nil
 		m.app.Send(fsm.NewSession{})
-	case "quit", "exit":
-		return tea.Quit
 	default:
 		for _, command := range m.slashCommands {
 			if command.Name == name && !command.Builtin {
@@ -522,20 +586,31 @@ func (m *Model) runSlash(value string) tea.Cmd {
 				return nil
 			}
 		}
-		m.app.Send(fsm.SlashCommand{Command: "/" + name, Content: "Unknown command: /" + name})
+		m.app.Send(fsm.SlashCommand{Command: value, Content: "Unknown command: " + value})
 	}
 	return nil
 }
 
-const helpText = `Atuin AI help:
-  /model  pick the model
-  /new    start a new session (the old one is archived)
-  /help   this help
-  /<skill> run a discovered skill
+// docsURL is where /help sends the user.
+const docsURL = "https://github.com/amurru/goatuin/tree/main/docs"
 
-Keys: Enter sends, Shift+Enter adds a line, Tab completes/inserts,
-Esc cancels a generation, Ctrl+C interrupts a tool or quits,
-Ctrl+D quits an empty prompt.`
+// helpTemplate is the /help message, ported from upstream's help.md.
+const helpTemplate = `Welcome to Atuin AI, an AI assistant in your terminal. You can ask it to generate a shell command for you, or ask general terminal or software questions.
+
+Commands:
+{commands}
+
+For more information, see [{docs_url}]({docs_url})`
+
+// helpText fills the template with the registered commands.
+func (m *Model) helpText() string {
+	commands := make([]string, 0, len(m.slashCommands))
+	for _, command := range m.slashCommands {
+		commands = append(commands, fmt.Sprintf("- `/%s` - %s", command.Name, command.Description))
+	}
+	text := strings.ReplaceAll(helpTemplate, "{commands}", strings.Join(commands, "\n"))
+	return strings.ReplaceAll(text, "{docs_url}", docsURL)
+}
 
 // slashSuggestions lists commands matching the current "/query".
 func (m *Model) slashSuggestions() []SlashCommand {
@@ -553,30 +628,66 @@ func (m *Model) slashSuggestions() []SlashCommand {
 	return matches
 }
 
-func (m *Model) recallPrevious() {
-	if len(m.recall) == 0 || m.recallIndex == 0 {
+// recallMessages is this session's recallable submissions, as upstream
+// defines them: user messages, slash invocations (out-of-band with a command)
+// and skill invocations.
+func (m *Model) recallMessages() []string {
+	if m.app == nil {
+		return nil
+	}
+	var messages []string
+	for _, event := range m.app.Fsm.Ctx.Events {
+		switch typed := event.(type) {
+		case conversation.UserMessage:
+			messages = append(messages, typed.Content)
+		case conversation.OutOfBandOutput:
+			if typed.Command != nil && strings.HasPrefix(*typed.Command, "/") {
+				messages = append(messages, *typed.Command)
+			}
+		case conversation.SkillInvocation:
+			display := "/" + typed.Name
+			if typed.Arguments != nil {
+				display += " " + *typed.Arguments
+			}
+			messages = append(messages, display)
+		}
+	}
+	return messages
+}
+
+// recallBack loads the previous session message into the editor.
+func (m *Model) recallBack() {
+	text, ok := m.recall.back(m.recallMessages(), m.input.Value())
+	if !ok {
 		return
 	}
-	m.recallIndex--
-	m.input.SetValue(m.recall[m.recallIndex])
+	m.input.SetValue(text)
 	m.input.CursorEnd()
 }
 
-func (m *Model) recallNext() {
-	if m.recallIndex >= len(m.recall) {
+// recallForward steps toward newer messages, restoring the draft at the end.
+func (m *Model) recallForward() {
+	text, ok := m.recall.forward(m.recallMessages())
+	if !ok {
 		return
 	}
-	m.recallIndex++
-	if m.recallIndex == len(m.recall) {
-		m.input.Reset()
-		return
-	}
-	m.input.SetValue(m.recall[m.recallIndex])
+	m.input.SetValue(text)
 	m.input.CursorEnd()
+}
+
+// sameCursor reports two editor cursors at the same position.
+func sameCursor(a, b *tea.Cursor) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.X == b.X && a.Y == b.Y
 }
 
 // hasSuggestedCommand reports a suggest_command in this invocation's events.
 func (m *Model) hasSuggestedCommand() bool {
+	if m.app == nil {
+		return false
+	}
 	for i := len(m.app.Fsm.Ctx.Events) - 1; i >= m.printedIndex; i-- {
 		if call, ok := m.app.Fsm.Ctx.Events[i].(conversation.ToolCall); ok && call.Name == "suggest_command" {
 			return true
@@ -585,44 +696,86 @@ func (m *Model) hasSuggestedCommand() bool {
 	return false
 }
 
-// renderPermission renders the dialog.
+// renderPermission renders the permission prompt below the conversation.
+// The input area is hidden while it is open, as upstream does.
 func (m *Model) renderPermission() string {
+	tool := m.permission.tool
+	verb, target := permissionVerbAndTarget(tool)
 	var builder strings.Builder
-	builder.WriteString(boldStyle.Render("Permission needed") + "\n")
-	builder.WriteString(fmt.Sprintf("%s wants to %s.\n\n", m.permission.tool.Name(), m.permission.tool.RuleName()))
-	for i, option := range permissionOptionsFor(m.permission.tool, m.options.ProjectScope) {
-		cursor := "  "
-		style := plainStyle
+	builder.WriteString("\n")
+	header := "Atuin AI would like to " + verb + ": " + suggestedTargetStyle.Render(target)
+	for _, line := range wrapStyled(header, max(m.width-2, 10)) {
+		builder.WriteString("  " + line + "\n")
+	}
+	for i, option := range permissionOptionsFor(tool, m.options.ProjectScope) {
 		if i == m.permission.cursor {
-			cursor = "> "
-			style = selectedStyle
+			builder.WriteString("    " + reversedLineStyle.Render(option.label))
+		} else {
+			builder.WriteString("    " + option.label)
 		}
-		builder.WriteString(style.Render(cursor + option.label))
 		builder.WriteString("\n")
 	}
-	builder.WriteString(dimStyle.Render("[Up/Down] choose  [Enter] confirm  [Esc] deny"))
 	return builder.String()
 }
 
-// renderPicker renders the /model selection list.
-func (m *Model) renderPicker() string {
-	picker := m.app.Fsm.Ctx.ModelPicker
-	if picker.Loading || picker.List == nil {
-		return dimStyle.Render("Loading models...")
+// permissionVerbAndTarget is the header of the permission prompt: the
+// imperative verb for the tool and what it acts on.
+func permissionVerbAndTarget(tool fsm.ToolCall) (verb, target string) {
+	name := tool.Name()
+	target = tool.DisplayTarget()
+	if path, ok := tool.ResolvedFilePath(); ok {
+		target = displayPath(path)
+	}
+	switch name {
+	case "read_file":
+		verb = "read"
+	case "edit_file":
+		verb = "edit"
+	case "write_file":
+		verb = "write to"
+	case "execute_shell_command":
+		verb = "run"
+	case "atuin_history":
+		verb = "search your Atuin history for"
+	case "load_skill":
+		verb = "load skill"
+		target += ", which runs the shell commands in it"
+	default:
+		verb = "use"
+		target = name
+	}
+	if target == "" {
+		target = name
+	}
+	return verb, target
+}
+
+// renderPicker renders the /model selection list below the conversation.
+func (m *Model) renderPicker(picker *fsm.ModelPicker) string {
+	if picker.List == nil {
+		return ""
+	}
+	inUse := picker.List.Default
+	if m.app != nil && m.app.Fsm.Ctx.Model != nil {
+		inUse = *m.app.Fsm.Ctx.Model
 	}
 	var builder strings.Builder
-	builder.WriteString(boldStyle.Render("Select a model") + "\n")
+	builder.WriteString("\n")
+	builder.WriteString("  " + boldStyle.Render("Select a model:") + "\n")
 	for i, model := range picker.List.Models {
-		cursor := "  "
-		style := plainStyle
-		if i == m.pickerCursor {
-			cursor = "> "
-			style = selectedStyle
+		marker := ""
+		if model.Alias == inUse {
+			marker = " (current)"
 		}
-		line := fmt.Sprintf("%s%s - %s", cursor, model.Name, model.Description)
-		builder.WriteString(style.Render(line) + "\n")
+		label := fmt.Sprintf("%s - %s%s", model.Name, model.Description, marker)
+		if i == m.pickerCursor {
+			builder.WriteString("    " + reversedLineStyle.Render(label))
+		} else {
+			builder.WriteString("    " + label)
+		}
+		builder.WriteString("\n")
 	}
-	builder.WriteString(dimStyle.Render("[Up/Down] choose  [Enter] select  [Esc] cancel"))
+	builder.WriteString("  " + dimStyle.Render("[Esc] Cancel") + "\n")
 	return builder.String()
 }
 
@@ -635,128 +788,243 @@ func (m *Model) renderTail() string {
 	if m.printedIndex > len(events) {
 		m.printedIndex = 0
 	}
-	lines := renderEventLines(events[m.printedIndex:])
-	if text := m.app.Fsm.Ctx.CurrentResponse; text != "" {
-		lines = append(lines, strings.TrimRight(text, " \t\n"))
-	}
-	for _, tool := range m.app.Fsm.Ctx.Tools.All() {
-		if !tool.IsResolved() {
-			lines = append(lines, dimStyle.Render(fmt.Sprintf("  ⏳ %s...", tool.Tool.Name())))
-			continue
-		}
-		if tool.Preview == nil {
-			continue
-		}
-		if tool.Preview.Shell != nil {
-			preview := tool.Preview.Shell.Lines
-			if len(preview) > 4 {
-				preview = preview[len(preview)-4:]
-			}
-			for _, line := range preview {
-				lines = append(lines, dimStyle.Render("  │ "+line))
-			}
-		}
-		switch preview := tool.Preview.Other.(type) {
-		case diff.EditPreview:
-			for _, hunk := range preview.Hunks {
-				for _, line := range hunk.Lines {
-					switch line.Kind {
-					case diff.Added:
-						lines = append(lines, diffAddedStyle.Render("  + "+line.Text))
-					case diff.Removed:
-						lines = append(lines, diffRemovedStyle.Render("  - "+line.Text))
-					}
-				}
-			}
-		case diff.WritePreview:
-			for _, line := range preview.Lines {
-				lines = append(lines, diffAddedStyle.Render("  + "+line))
-			}
-			if preview.RemainingLines() > 0 {
-				lines = append(lines, dimStyle.Render(fmt.Sprintf("  ... %d more lines", preview.RemainingLines())))
-			}
-		}
+	shown := append([]conversation.Event(nil), events[m.printedIndex:]...)
+	if text := strings.TrimRight(m.app.Fsm.Ctx.CurrentResponse, " \t\n"); text != "" {
+		shown = append(shown, conversation.Text{Content: text})
 	}
 
-	// Keep the tail within the screen: the input and hints need the rest.
-	max := m.height - 8
+	var lines []string
+	if m.options.ResumeNotice != "" && m.printedIndex == 0 {
+		lines = append(lines, resumeNoticeStyle.Render(m.options.ResumeNotice))
+	}
+	lines = append(lines, renderEvents(shown, m.renderContext())...)
+
+	if m.inTurn() && m.permission == nil {
+		lines = append(lines, m.renderWorking()...)
+	} else if !m.inTurn() && m.responded != nil {
+		lines = append(lines, m.renderResponded()...)
+	}
+	if m.app.Fsm.State.IsError() {
+		lines = append(lines, "")
+		lines = append(lines, "  "+errorStyle.Bold(true).Render("Error: ")+errorStyle.Render(m.app.Fsm.State.Err))
+	}
+
+	// Keep the tail within the screen: the input area needs the rest.
+	max := m.height - 10
 	if max < 3 {
 		max = 3
 	}
 	if len(lines) > max {
 		dropped := len(lines) - max
-		lines = append([]string{dimStyle.Render(fmt.Sprintf("  ... %d earlier lines", dropped))}, lines[len(lines)-max:]...)
+		notice := fmt.Sprintf("  ... %d earlier lines", dropped)
+		if dropped == 1 {
+			notice = "  ... 1 earlier line"
+		}
+		lines = append([]string{dimStyle.Render(notice)}, lines[len(lines)-max:]...)
 	}
 	return strings.Join(lines, "\n")
 }
 
-// renderStatus is the spinner/status line of an active turn, or the error.
-func (m *Model) renderStatus() string {
-	if m.app != nil && m.app.Fsm.State.IsError() {
-		return errorStyle.Render("Error: "+m.app.Fsm.State.Err) + "\n"
-	}
-	if m.app == nil || !m.app.Fsm.State.IsTurn() {
-		if m.status != "" {
-			defer func() { m.status = "" }()
-			return dimStyle.Render(m.status) + "\n"
+// renderContext is the render environment for the current frame.
+func (m *Model) renderContext() renderContext {
+	tools := make(map[string]*fsm.TrackedTool)
+	if m.app != nil && m.app.Fsm.Ctx.Tools != nil {
+		for _, tool := range m.app.Fsm.Ctx.Tools.All() {
+			tools[tool.ID] = tool
 		}
-		return ""
 	}
-	frames := "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-	frame := string([]rune(frames)[m.spinner%len([]rune(frames))])
-	label := m.status
-	if label == "" {
-		label = "thinking"
+	return renderContext{
+		markdown: m.markdown.render,
+		width:    m.width,
+		spinner:  m.spinnerGlyph(),
+		tools:    tools,
 	}
-	if status := m.app.Fsm.State.Status; status != nil {
-		label = string(*status)
-	}
-	return dimStyle.Render(fmt.Sprintf("%s %s...", frame, label)) + "\n"
 }
 
-// renderInput renders the editor box.
-func (m *Model) renderInput() string {
-	width := m.width
-	if width > 124 {
-		width = 124
+// spinnerFrames is the busy indicator cycle.
+const spinnerFrames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+func (m *Model) spinnerGlyph() string {
+	frames := []rune(spinnerFrames)
+	return string(frames[m.spinner%len(frames)])
+}
+
+// renderWorking is the in-flight indicator hung off the last turn: the
+// spinner, the status label and the turn's tip.
+func (m *Model) renderWorking() []string {
+	status := "Thinking"
+	if s := m.app.Fsm.State.Status; s != nil {
+		status = capitalizeFirst(strings.ReplaceAll(string(*s), "_", " "))
 	}
+	line := toolPendingStyle.Render(m.spinnerGlyph()+" ") + boldDimStyle.Render(status)
+	lines := []string{"", "  " + line}
+	if m.tip != nil {
+		lines = append(lines, dimStyle.Render("  └ Tip: "+m.tip.Text))
+	}
+	return lines
+}
+
+// renderResponded is the post-turn line: elapsed time and the turn's tip.
+func (m *Model) renderResponded() []string {
+	lines := []string{"", "  " + dimStyle.Render("Responded in "+formatElapsed(m.responded.elapsed))}
+	if m.responded.tip != nil {
+		lines = append(lines, dimStyle.Render("  └ Tip: "+m.responded.tip.Text))
+	}
+	return lines
+}
+
+// formatElapsed humanizes a duration the way upstream does: sub-minute in
+// seconds, longer as "2m 05s".
+func formatElapsed(elapsed time.Duration) string {
+	seconds := elapsed.Seconds()
+	switch {
+	case seconds < 10:
+		return fmt.Sprintf("%.1f seconds", seconds)
+	case seconds < 60:
+		return fmt.Sprintf("%.0f seconds", seconds)
+	default:
+		total := int(elapsed / time.Second)
+		return fmt.Sprintf("%dm %02ds", total/60, total%60)
+	}
+}
+
+func capitalizeFirst(text string) string {
+	if text == "" {
+		return text
+	}
+	return strings.ToUpper(text[:1]) + text[1:]
+}
+
+// maxInputRows is how tall the editor grows before scrolling internally.
+const maxInputRows = 5
+
+// renderInputArea renders the bordered editor, its title and footer, and the
+// command hint line.
+func (m *Model) renderInputArea() string {
+	width := m.width
 	if width < 24 {
 		width = 24
 	}
-	box := inputStyle.Width(width - 4).Render(m.input.View())
-	return box + "\n"
+	rows := m.input.LineCount()
+	if rows < 1 {
+		rows = 1
+	}
+	if rows > maxInputRows {
+		rows = maxInputRows
+	}
+	m.input.SetHeight(rows)
+	m.input.SetWidth(width - 4)
+
+	var builder strings.Builder
+	builder.WriteString("\n")
+	builder.WriteString(panelTop(width, "Generate a command or ask a question", "Atuin AI"))
+	builder.WriteString("\n")
+	for _, line := range strings.Split(m.input.View(), "\n") {
+		builder.WriteString(inputBorderStyle.Render("│") + " " + padTo(line, width-4) + " " + inputBorderStyle.Render("│"))
+		builder.WriteString("\n")
+	}
+	builder.WriteString(panelBottom(width, m.footerText()))
+	builder.WriteString("\n")
+	if m.hasSuggestedCommand() && strings.TrimSpace(m.input.Value()) == "" {
+		builder.WriteString(dimStyle.Render("[Enter] Execute suggested command  [Tab] Insert Command"))
+		builder.WriteString("\n")
+	}
+	return builder.String()
 }
 
-// renderHints renders the key hint line.
-func (m *Model) renderHints() string {
-	var hint string
+// panelTop is the input panel's top border with both titles.
+func panelTop(width int, title, right string) string {
+	inner := width - 2
+	fill := inner - lipgloss.Width("─ "+title+" ") - lipgloss.Width(" "+right+" ─")
+	if fill < 1 || width < 12 {
+		return inputBorderStyle.Render("╭" + strings.Repeat("─", inner) + "╮")
+	}
+	return inputBorderStyle.Render("╭─ ") + inputTitleStyle.Render(title) +
+		inputBorderStyle.Render(" "+strings.Repeat("─", fill)+" ") +
+		inputTitleStyle.Render(right) + inputBorderStyle.Render(" ─╮")
+}
+
+// panelBottom is the input panel's bottom border with the footer hint.
+func panelBottom(width int, footer string) string {
+	inner := width - 2
+	if footer == "" {
+		return inputBorderStyle.Render("╰" + strings.Repeat("─", inner) + "╯")
+	}
+	middle := "─ " + footer + " "
+	fill := inner - lipgloss.Width(middle) - 1
+	if fill < 1 {
+		return inputBorderStyle.Render("╰" + strings.Repeat("─", inner) + "╯")
+	}
+	return inputBorderStyle.Render("╰" + middle + strings.Repeat("─", fill) + "─╯")
+}
+
+// padTo right-pads a line to width display columns.
+func padTo(line string, width int) string {
+	gap := width - lipgloss.Width(line)
+	if gap <= 0 {
+		return line
+	}
+	return line + strings.Repeat(" ", gap)
+}
+
+// footerText is the contextual hint in the input panel's bottom border.
+func (m *Model) footerText() string {
+	if m.app == nil {
+		return ""
+	}
+	state := m.app.Fsm.State
 	switch {
-	case m.app != nil && m.app.Fsm.State.IsError():
-		hint = "[Enter] retry  [Esc] exit  -  type /model to switch models"
-	case m.inTurn():
-		hint = "[Esc] cancel  [Ctrl+C] interrupt  [Ctrl+D] quit"
-	case m.app != nil && m.app.Fsm.State.IsIdle() && m.app.Fsm.State.Confirmation != nil:
-		hint = "[Enter] confirm dangerous command  [Esc] cancel"
-	default:
-		hint = "[Enter] send  [Tab] insert command  [Esc] cancel  [Ctrl+C] quit"
+	case state.IsIdle() && state.Confirmation != nil:
+		return "[Enter] Confirm dangerous command  [Esc] Cancel"
+	case state.IsIdle():
+		if m.hasSuggestedCommand() && strings.TrimSpace(m.input.Value()) == "" {
+			return "[Enter] Execute suggested command  [Tab] Insert Command"
+		}
+		return "[Enter] Send  [Shift+Enter] New line  [Esc] Exit"
+	case state.IsTurn():
+		return "[Esc] Cancel"
+	case state.IsError():
+		return "[Enter]/[r] Retry  [Esc] Exit"
 	}
-	return dimStyle.Render(hint) + "\n"
+	return ""
 }
 
-// renderSlash renders slash suggestions.
-func (m *Model) renderSlash(suggestions []SlashCommand) string {
-	if m.slashCursor >= len(suggestions) {
-		m.slashCursor = 0
+// renderStatusBar is the model line under the input panel.
+func (m *Model) renderStatusBar() string {
+	model := "default"
+	if m.app != nil && m.app.Fsm.Ctx.Model != nil {
+		model = *m.app.Fsm.Ctx.Model
 	}
+	return " Model: " + boldStyle.Render(model) + dimStyle.Render(" (/model to change)") + "\n"
+}
+
+// renderSlash renders the top slash suggestions: name in blue with the
+// matched span underlined, description after a dash, and the Tab hint on the
+// first row.
+func (m *Model) renderSlash(suggestions []SlashCommand) string {
+	if len(suggestions) == 0 {
+		return ""
+	}
+	query := strings.ToLower(strings.TrimPrefix(m.input.Value(), "/"))
 	var builder strings.Builder
 	for i, command := range suggestions {
-		cursor := "  "
-		style := plainStyle
-		if i == m.slashCursor {
-			cursor = "> "
-			style = selectedStyle
+		if i >= 4 {
+			break
 		}
-		builder.WriteString(style.Render(fmt.Sprintf("%s/%s - %s", cursor, command.Name, command.Description)))
+		name := command.Name
+		start, end := 0, 0
+		if query != "" {
+			if index := strings.Index(strings.ToLower(name), query); index >= 0 {
+				start, end = index, index+len(query)
+			}
+		}
+		builder.WriteString(slashNameStyle.Render("/" + name[:start]))
+		builder.WriteString(slashMatchStyle.Render(name[start:end]))
+		builder.WriteString(slashNameStyle.Render(name[end:]))
+		builder.WriteString(" - " + command.Description)
+		if i == 0 {
+			builder.WriteString(slashHintStyle.Render(" [Tab] Insert"))
+		}
 		builder.WriteString("\n")
 	}
 	return builder.String()
@@ -765,14 +1033,7 @@ func (m *Model) renderSlash(suggestions []SlashCommand) string {
 // --- styles ---
 
 var (
-	boldStyle        = lipgloss.NewStyle().Bold(true)
-	dimStyle         = lipgloss.NewStyle().Faint(true)
-	plainStyle       = lipgloss.NewStyle()
-	selectedStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Bold(true)
-	userStyle        = lipgloss.NewStyle().Bold(true)
-	toolStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("5"))
-	errorStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
-	inputStyle       = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("8"))
-	diffAddedStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
-	diffRemovedStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
+	boldStyle  = lipgloss.NewStyle().Bold(true)
+	dimStyle   = lipgloss.NewStyle().Faint(true)
+	errorStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
 )

@@ -1,10 +1,14 @@
-> write a haiku
-Here is one:
-Roses are red
-⠋ thinking...
-╭──────────────────────────────────────────────────────────────────────────╮
-│Ask Atuin anything... (Enter to send, Esc to cancel)                      │
-│                                                                          │
-│                                                                          │
-╰──────────────────────────────────────────────────────────────────────────╯
-[Esc] cancel  [Ctrl+C] interrupt  [Ctrl+D] quit
+ You 
+  write a haiku
+
+ Atuin AI 
+  Here is one:
+
+  Roses are red
+
+  ⠋ Thinking
+
+╭─ Generate a command or ask a question ──────────────────────────── Atuin AI ─╮
+│ Type a message...                                                            │
+╰─ [Esc] Cancel ───────────────────────────────────────────────────────────────╯
+ Model: default (/model to change)

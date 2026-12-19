@@ -31,6 +31,7 @@ func (t fakeTool) Name() string                     { return t.name }
 func (t fakeTool) Capability() string               { return t.capability }
 func (t fakeTool) RuleName() string                 { return t.rule }
 func (t fakeTool) ResolvedFilePath() (string, bool) { return t.path, t.hasPath }
+func (t fakeTool) DisplayTarget() string            { return t.path }
 func (t fakeTool) ShellTimeout() (time.Duration, bool) {
 	if t.shell == nil {
 		return 0, false

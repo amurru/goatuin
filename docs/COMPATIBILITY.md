@@ -25,11 +25,11 @@ The `atuin-ai` client is a Go port of `atuinsh/atuin-ai` at commit
 |---|---|---|
 | Shell command parsing (permissions) | PB | `mvdan.cc/sh` for POSIX shells instead of tree-sitter-bash; fish uses a conservative tokenizer. Anything a parser cannot see through is `opaque` and always asked. ADR 0019. |
 | Terminal rendering | PB | A line-oriented VT100 subset instead of a full terminal emulator: cursor-up/down redraws are approximated, the alternate screen is tracked, SGR is stripped. |
-| TUI | PB | Bubble Tea v2 + Bubbles + Lip Gloss instead of ratatui + eye-declare. Behaviour (FSM, driver, keys, dialogs) is shared with `--plain`; the layout is an approximation. ADR 0018. |
+| TUI | PB | Bubble Tea v2 + Bubbles + Lip Gloss instead of ratatui + eye-declare. Behaviour (FSM, driver, keys, dialogs) is shared with `--plain`; the views follow upstream (turn labels, markdown, tool rows, permission prompt under the conversation, picker, status bar), but the widgets and exact layout are approximations. ADR 0018. |
 | Distro detection | PC | No `lsb_release` fallback (the client does not execute processes for context detection). |
 | History attribution text | PC | A plain dash separates the fields where upstream uses an em dash. |
 | Malformed permission file | PC | Fails closed to "ask" instead of skipping the file. Resolver rule. |
-| Skill commands in the TUI | PC | Declined with an explanation instead of confirmed, until the dialog exists; `--plain` asks on the terminal. |
+| Skill commands in the TUI | PA | Confirmed through the LoadSkill permission prompt, as upstream: text-only skills load without asking, and skills that embed commands ask before loading. |
 | Persistence | PB | Synchronous in the line-mode driver rather than a separate actor; write order is preserved. |
 | Invocation ID | PC | A fresh session shares one ID between the FSM and the session manager; upstream generates two. |
 | Model picker after an error | PC | Opened from the Error state as well as Idle (upstream only Idle), so a broken model can be replaced before retrying. |

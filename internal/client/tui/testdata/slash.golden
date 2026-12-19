@@ -1,7 +1,6 @@
-╭──────────────────────────────────────────────────────────────────────────╮
-│/mo                                                                       │
-│                                                                          │
-│                                                                          │
-╰──────────────────────────────────────────────────────────────────────────╯
-[Enter] send  [Tab] insert command  [Esc] cancel  [Ctrl+C] quit
-> /model - Select the AI model for this and future sessions
+
+╭─ Generate a command or ask a question ──────────────────────────── Atuin AI ─╮
+│ /mo                                                                          │
+╰─ [Enter] Send  [Shift+Enter] New line  [Esc] Exit ───────────────────────────╯
+/model - Select the AI model to use for this and future sessions [Tab] Insert
+ Model: default (/model to change)

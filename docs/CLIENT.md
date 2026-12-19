@@ -59,15 +59,17 @@ atuin-ai init zsh               # print the `?` widget, after `atuin init zsh`
 The interactive UI opens when stdout is a terminal; `--plain` forces the
 line-mode fallback (also used automatically for pipes and scripts).
 
-Keys in the TUI: Enter sends, Shift+Enter adds a line, Tab completes a slash
-command or inserts the suggested command, Esc cancels a generation, Ctrl+C
-interrupts a running tool (or cancels a turn), Ctrl+D quits an empty prompt.
-`/help`, `/model`, `/new` and `/<skill>` are available; `?` at an empty prompt
-opens the agent from the shell widget.
+Keys in the TUI: Enter sends, Shift+Enter adds a line, Tab completes the top
+slash command or inserts the suggested command, Esc cancels a generation (or
+exits at an idle prompt), Ctrl+C interrupts a running tool or quits, Ctrl+D
+quits an empty prompt. `/help`, `/model`, `/new` and `/<skill>` are available;
+`?` at an empty prompt opens the agent from the shell widget.
 
 ## What it can do
 
-- Chat with the server's model, streaming text and status.
+- Chat with the server's model, streaming text and status. The TUI renders
+  assistant markdown (headings, lists, tables, code blocks with syntax
+  highlighting); line mode keeps the raw text for pipes and hooks.
 - Run the client-side tools the server asks for, with your permission:
   `read_file`, `edit_file`, `write_file`, `execute_shell_command`,
   `atuin_history`, `load_skill`.
@@ -115,9 +117,9 @@ The port is behavior-faithful, with documented platform differences:
 - Terminal output rendering uses a line-oriented VT100 subset rather than a
   full terminal emulator; cursor-up/down redraws are approximated.
 - Distro detection does not fall back to running `lsb_release`.
-- The TUI is built on Bubble Tea instead of ratatui/eye-declare, so the layout
-  is an approximation, not a frame-identical reproduction.
+- The TUI is built on Bubble Tea instead of ratatui/eye-declare. The views
+  follow upstream (turn labels, markdown, tool rows, the permission prompt
+  under the conversation, the picker and the status bar), but the widgets and
+  the exact layout are approximations, not a frame-identical reproduction.
 - A malformed permission file fails closed (everything asks) instead of being
   skipped.
-- Skills that embed shell commands cannot yet be confirmed from the TUI; use
-  `--plain` for those.

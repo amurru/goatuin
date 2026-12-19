@@ -8,6 +8,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/amurru/goatuin/internal/client/conversation"
 	"github.com/amurru/goatuin/internal/client/driver"
@@ -33,6 +34,7 @@ func (f fakeTool) Name() string                         { return f.name }
 func (f fakeTool) Capability() string                   { return "" }
 func (f fakeTool) RuleName() string                     { return f.rule }
 func (f fakeTool) ResolvedFilePath() (string, bool)     { return "", false }
+func (f fakeTool) DisplayTarget() string                { return "" }
 func (f fakeTool) ShellTimeout() (time.Duration, bool)  { return 0, false }
 func (f fakeTool) MatchesRule(permissions.Rule) bool    { return true }
 func (f fakeTool) AllCoveredBy([]permissions.Rule) bool { return true }
@@ -48,47 +50,68 @@ func TestRenderEvents(t *testing.T) {
 		conversation.SkillInvocation{Name: "deploy", Content: "steps"},
 		conversation.OutOfBandOutput{Name: "System", Content: "system note"},
 	}
-	rendered := stripANSI(strings.Join(renderEvents(events), "\n"))
+	rendered := stripANSI(strings.Join(renderEvents(events, renderContext{}), "\n"))
 	for _, want := range []string{
-		"> list files",
+		" You ",
+		"list files",
+		" Atuin AI ",
 		"here you go",
-		"⏺ suggest_command",
+		"Suggested command:",
 		"ls -la",
-		"list",
-		"⚠ danger: high - careful",
-		"⎿ line one",
-		"[new invocation]",
+		"Danger: ",
+		"High",
+		"careful",
 		"/deploy",
+		" System ",
 		"system note",
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("rendered output is missing %q:\n%s", want, rendered)
 		}
 	}
+	// System context is API-only, and a tool result never renders on its own.
+	for _, unwanted := range []string{"new invocation", "line one", "boom"} {
+		if strings.Contains(rendered, unwanted) {
+			t.Errorf("rendered output should not contain %q:\n%s", unwanted, rendered)
+		}
+	}
 }
 
-func TestDescribeToolCall(t *testing.T) {
+func TestRenderToolCalls(t *testing.T) {
 	cases := map[string]struct {
+		name  string
 		input string
 		want  string
 	}{
-		"read_file":             {`{"file_path":"/tmp/a.go"}`, "/tmp/a.go"},
-		"edit_file":             {`{"file_path":"/tmp/a.go"}`, "/tmp/a.go"},
-		"write_file":            {`{"file_path":"/tmp/a.go"}`, "/tmp/a.go"},
-		"execute_shell_command": {`{"command":"make test"}`, "$ make test"},
-		"atuin_history":         {`{"query":"git"}`, "(git)"},
-		"load_skill":            {`{"name":"deploy"}`, "(deploy)"},
-		"web_search":            {`{"query":"atuin"}`, "(atuin)"},
-		"web_scrape":            {`{"url":"https://atuin.sh"}`, "(https://atuin.sh)"},
+		"read_file":             {"read_file", `{"file_path":"/tmp/a.go"}`, "/tmp/a.go"},
+		"edit_file":             {"edit_file", `{"file_path":"/tmp/a.go"}`, "Edited: /tmp/a.go"},
+		"write_file":            {"write_file", `{"file_path":"/tmp/a.go"}`, "Wrote: /tmp/a.go"},
+		"execute_shell_command": {"execute_shell_command", `{"command":"make test"}`, "Ran: make test"},
+		"atuin_history":         {"atuin_history", `{"query":"git"}`, "git"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			rendered := stripANSI(strings.Join(describeToolCall(name, []byte(tc.input)), "\n"))
+			events := []conversation.Event{
+				conversation.ToolCall{ID: "t1", Name: tc.name, Input: []byte(tc.input)},
+				conversation.ToolResult{ToolUseID: "t1", Content: "ok"},
+			}
+			rendered := stripANSI(strings.Join(renderEvents(events, renderContext{}), "\n"))
 			if !strings.Contains(rendered, tc.want) {
 				t.Fatalf("rendered %q, want it to contain %q", rendered, tc.want)
 			}
 		})
 	}
+
+	t.Run("failed tool", func(t *testing.T) {
+		events := []conversation.Event{
+			conversation.ToolCall{ID: "t1", Name: "execute_shell_command", Input: []byte(`{"command":"rm -rf /"}`)},
+			conversation.ToolResult{ToolUseID: "t1", Content: fsm.ResultDeniedByUser, IsError: true},
+		}
+		rendered := stripANSI(strings.Join(renderEvents(events, renderContext{}), "\n"))
+		if !strings.Contains(rendered, "denied") {
+			t.Fatalf("rendered %q, want the denial label", rendered)
+		}
+	})
 }
 
 func modelWithInput(value string) *Model {
@@ -113,28 +136,46 @@ func TestSlashSuggestions(t *testing.T) {
 	}
 }
 
+// TestRecall covers readline-style recall: it includes user messages, slash
+// invocations and skills, and restores the in-progress draft.
 func TestRecall(t *testing.T) {
+	helpCommand := "/help"
+	machine := fsm.New(nil, "inv")
+	machine.Ctx.Events = []conversation.Event{
+		conversation.UserMessage{Content: "first"},
+		conversation.UserMessage{Content: "second"},
+		conversation.OutOfBandOutput{Command: &helpCommand, Content: "help"},
+		conversation.SkillInvocation{Name: "deploy", Arguments: ptr("prod")},
+	}
 	m := New(Options{})
-	m.recall = []string{"first", "second"}
-	m.recallIndex = len(m.recall)
+	m.app = &driver.App{Fsm: machine}
+	m.input.SetValue("draft")
 
-	m.recallPrevious()
-	if got := m.input.Value(); got != "second" {
+	m.recallBack()
+	if got := m.input.Value(); got != "/deploy prod" {
 		t.Fatalf("after one up: %q", got)
 	}
-	m.recallPrevious()
-	if got := m.input.Value(); got != "first" {
+	m.recallBack()
+	if got := m.input.Value(); got != "/help" {
 		t.Fatalf("after two ups: %q", got)
 	}
-	m.recallNext()
-	if got := m.input.Value(); got != "second" {
+	m.recallForward()
+	if got := m.input.Value(); got != "/deploy prod" {
 		t.Fatalf("after down: %q", got)
 	}
-	m.recallNext()
-	if got := m.input.Value(); got != "" {
-		t.Fatalf("after two downs: %q", got)
+	for range 3 {
+		m.recallForward()
+	}
+	if got := m.input.Value(); got != "draft" {
+		t.Fatalf("draft not restored: %q", got)
+	}
+	m.recallForward()
+	if got := m.input.Value(); got != "draft" {
+		t.Fatalf("forward past the draft changed it: %q", got)
 	}
 }
+
+func ptr[T any](value T) *T { return &value }
 
 func TestPermissionDialogKeys(t *testing.T) {
 	var answer fsm.PermissionChoice = -1
@@ -281,6 +322,7 @@ func (f fakeFileTool) Name() string                         { return f.name }
 func (f fakeFileTool) Capability() string                   { return "" }
 func (f fakeFileTool) RuleName() string                     { return f.rule }
 func (f fakeFileTool) ResolvedFilePath() (string, bool)     { return f.path, true }
+func (f fakeFileTool) DisplayTarget() string                { return f.path }
 func (f fakeFileTool) ShellTimeout() (time.Duration, bool)  { return 0, false }
 func (f fakeFileTool) MatchesRule(permissions.Rule) bool    { return true }
 func (f fakeFileTool) AllCoveredBy([]permissions.Rule) bool { return true }
@@ -306,7 +348,7 @@ func TestCtrlJInsertsNewline(t *testing.T) {
 func TestSlashSuggestionsAndTabAccept(t *testing.T) {
 	m := modelWithInput("/mo")
 	m.handleKey(key(tea.KeyTab))
-	if m.input.Value() != "/model " {
+	if m.input.Value() != "/model" {
 		t.Fatalf("input = %q", m.input.Value())
 	}
 }
@@ -418,33 +460,34 @@ func TestErrorStateOffersRetryAndShowsMessage(t *testing.T) {
 	}
 }
 
-func TestSlashSuggestionArrows(t *testing.T) {
+// TestWrapStyled checks the ANSI-aware wrapper used by the permission header
+// and suggested command: every line fits the width, styles survive.
+func TestWrapStyled(t *testing.T) {
+	long := strings.Repeat("word ", 20)
+	styled := lipgloss.NewStyle().Foreground(lipgloss.Color("1")).Render(long)
+	lines := wrapStyled(styled, 20)
+	if len(lines) < 2 {
+		t.Fatalf("wrapped into %d lines, want several", len(lines))
+	}
+	for _, line := range lines {
+		if width := lipgloss.Width(line); width > 20 {
+			t.Fatalf("line is %d columns, want <= 20: %q", width, line)
+		}
+	}
+	if short := wrapStyled("fits", 20); len(short) != 1 || short[0] != "fits" {
+		t.Fatalf("short line wrapped: %v", short)
+	}
+}
+
+// TestSlashTabAcceptsFirstSuggestion pins upstream's behavior: there is no
+// suggestion cursor, Tab takes the top match.
+func TestSlashTabAcceptsFirstSuggestion(t *testing.T) {
 	m := modelWithInput("/")
 	if got := m.slashSuggestions(); len(got) != 3 {
 		t.Fatalf("suggestions = %v", got)
 	}
-
-	m.handleKey(key(tea.KeyDown))
-	m.handleKey(key(tea.KeyDown))
 	m.handleKey(key(tea.KeyTab))
-	if got := m.input.Value(); got != "/new " {
-		t.Fatalf("after two downs + tab: %q", got)
-	}
-
-	m = modelWithInput("/")
-	m.handleKey(key(tea.KeyUp))
-	m.handleKey(key(tea.KeyTab))
-	if got := m.input.Value(); got != "/new " {
-		t.Fatalf("after up-wrap + tab: %q", got)
-	}
-
-	// Typing a narrower query resets an out-of-range selection.
-	m = modelWithInput("/")
-	m.handleKey(key(tea.KeyDown))
-	m.handleKey(key(tea.KeyDown))
-	m.input.SetValue("/mo")
-	m.handleKey(tea.KeyPressMsg(tea.Key{Code: 'd', Text: "d"}))
-	if _, ok := m.selectedSuggestion(); !ok || m.slashCursor != 0 {
-		t.Fatalf("cursor = %d", m.slashCursor)
+	if got := m.input.Value(); got != "/help" {
+		t.Fatalf("after tab: %q", got)
 	}
 }

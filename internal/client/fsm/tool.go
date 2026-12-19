@@ -41,6 +41,9 @@ type ToolCall interface {
 	RuleName() string
 	// ResolvedFilePath is the file the call targets, for scoped grants.
 	ResolvedFilePath() (string, bool)
+	// DisplayTarget is what the permission prompt names for this call: the
+	// command, path, query or skill.
+	DisplayTarget() string
 	// ShellTimeout reports the execution timeout for shell calls.
 	ShellTimeout() (time.Duration, bool)
 	// MatchesRule reports whether one permission rule names this call.
