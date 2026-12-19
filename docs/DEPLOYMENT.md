@@ -2,7 +2,8 @@
 
 Status: **live (P4).** The Dockerfile, compose file, CI, and release pipeline
 are implemented and tested. The image is a static scratch build of the
-`goatuin` server; there is no client artifact (the Atuin CLI is the client).
+`goatuin` server; the `atuin-ai` shell agent ships as separate release
+binaries, not in the image (ADR 0017).
 
 ## Container image
 
@@ -125,14 +126,16 @@ Every tag release attaches, for linux only (`D23`):
 
 - `goatuin-linux-amd64`, `goatuin-linux-arm64` - static server binaries
   (`CGO_ENABLED=0`, `-trimpath`);
-- `checksums.txt` - SHA-256 for both.
+- `atuin-ai-linux-amd64`, `atuin-ai-linux-arm64` - the shell agent, built with
+  the same flags and carrying the release version (ADR 0017);
+- `checksums.txt` - SHA-256 for all four.
 
 ```sh
 sha256sum -c checksums.txt
 ```
 
-darwin is deferred and windows is optional later; no client artifacts are
-shipped, because the client is the Atuin CLI.
+darwin is deferred and windows is optional later. The image contains only
+the server; the client binaries are attached to the release.
 
 ## Release procedure
 
