@@ -374,8 +374,8 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.input.InsertString("\n")
 		return nil
 	case "tab":
-		if suggestions := m.slashSuggestions(); len(suggestions) > 0 {
-			m.input.SetValue("/" + suggestions[m.slashCursor].Name + " ")
+		if suggestion, ok := m.selectedSuggestion(); ok {
+			m.input.SetValue("/" + suggestion.Name + " ")
 			m.slashCursor = 0
 			return nil
 		}
@@ -384,11 +384,19 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	case "up":
+		if suggestions := m.slashSuggestions(); len(suggestions) > 0 {
+			m.slashCursor = (m.slashCursor + len(suggestions) - 1) % len(suggestions)
+			return nil
+		}
 		if m.input.Value() == "" {
 			m.recallPrevious()
 			return nil
 		}
 	case "down":
+		if suggestions := m.slashSuggestions(); len(suggestions) > 0 {
+			m.slashCursor = (m.slashCursor + 1) % len(suggestions)
+			return nil
+		}
 		if m.input.Value() == "" {
 			m.recallNext()
 			return nil
@@ -397,7 +405,24 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 
 	var command tea.Cmd
 	m.input, command = m.input.Update(msg)
+	// The suggestion list changes as the user types; keep the selection valid.
+	if suggestions := m.slashSuggestions(); m.slashCursor >= len(suggestions) {
+		m.slashCursor = 0
+	}
 	return command
+}
+
+// selectedSuggestion is the highlighted slash command, when the list is open.
+func (m *Model) selectedSuggestion() (SlashCommand, bool) {
+	suggestions := m.slashSuggestions()
+	if len(suggestions) == 0 {
+		return SlashCommand{}, false
+	}
+	cursor := m.slashCursor
+	if cursor < 0 || cursor >= len(suggestions) {
+		cursor = 0
+	}
+	return suggestions[cursor], true
 }
 
 func (m *Model) handlePermissionKey(key string) tea.Cmd {

@@ -417,3 +417,34 @@ func TestErrorStateOffersRetryAndShowsMessage(t *testing.T) {
 		t.Fatal("no retry event queued")
 	}
 }
+
+func TestSlashSuggestionArrows(t *testing.T) {
+	m := modelWithInput("/")
+	if got := m.slashSuggestions(); len(got) != 3 {
+		t.Fatalf("suggestions = %v", got)
+	}
+
+	m.handleKey(key(tea.KeyDown))
+	m.handleKey(key(tea.KeyDown))
+	m.handleKey(key(tea.KeyTab))
+	if got := m.input.Value(); got != "/new " {
+		t.Fatalf("after two downs + tab: %q", got)
+	}
+
+	m = modelWithInput("/")
+	m.handleKey(key(tea.KeyUp))
+	m.handleKey(key(tea.KeyTab))
+	if got := m.input.Value(); got != "/new " {
+		t.Fatalf("after up-wrap + tab: %q", got)
+	}
+
+	// Typing a narrower query resets an out-of-range selection.
+	m = modelWithInput("/")
+	m.handleKey(key(tea.KeyDown))
+	m.handleKey(key(tea.KeyDown))
+	m.input.SetValue("/mo")
+	m.handleKey(tea.KeyPressMsg(tea.Key{Code: 'd', Text: "d"}))
+	if _, ok := m.selectedSuggestion(); !ok || m.slashCursor != 0 {
+		t.Fatalf("cursor = %d", m.slashCursor)
+	}
+}
