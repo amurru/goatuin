@@ -10,6 +10,9 @@ import (
 
 	"github.com/amurru/goatuin/internal/client/fsm"
 	"github.com/amurru/goatuin/internal/client/permissions"
+	"github.com/amurru/goatuin/internal/client/session"
+	"github.com/amurru/goatuin/internal/client/snapshots"
+	"github.com/amurru/goatuin/internal/client/tools"
 )
 
 // fakeTool is a minimal fsm.ToolCall for permission tests.
@@ -128,4 +131,35 @@ func TestCheckPermissionYoloOverridesRules(t *testing.T) {
 			t.Fatal("yolo tool opened the dialog")
 		}
 	})
+}
+
+// /new archives the session; the snapshot store must move to the new one,
+// or later edits would back up into the archived session's directory.
+func TestArchiveSessionMovesTheSnapshotStore(t *testing.T) {
+	ctx := context.Background()
+	sessionStore, err := session.OpenMemory(ctx, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sessionStore.Close() })
+	manager := session.NewManager(session.NewLocalService(sessionStore), nil, nil)
+
+	root := t.TempDir()
+	store, err := snapshots.Open(filepath.Join(root, manager.SessionID()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, _ := newTestApp(t, Config{Executor: &tools.Executor{Snapshot: store}})
+	app.Sessions = manager
+
+	before := manager.SessionID()
+	app.execute(fsm.ArchiveSession{})
+
+	if manager.SessionID() == before {
+		t.Fatal("session did not change")
+	}
+	want := filepath.Join(root, manager.SessionID())
+	if got := app.Config.Executor.Snapshot.SessionDir(); got != want {
+		t.Fatalf("snapshot dir = %q, want %q", got, want)
+	}
 }

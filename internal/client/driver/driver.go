@@ -207,6 +207,15 @@ func (a *App) execute(effect fsm.Effect) {
 	case fsm.ArchiveSession:
 		if err := a.Sessions.ArchiveAndReset(a.ctx, uuid.Generate()); err != nil {
 			a.logf("archive session failed: %v", err)
+		} else if a.Config.Executor != nil && a.Config.Executor.Snapshot != nil {
+			// Backups belong to the session that made them: continue in
+			// the new session's directory after /new.
+			next, err := a.Config.Executor.Snapshot.ForSession(a.Sessions.SessionID())
+			if err != nil {
+				a.logf("reopen snapshots failed: %v", err)
+			} else {
+				a.Config.Executor.Snapshot = next
+			}
 		}
 	case fsm.ScheduleTimeout:
 		a.scheduleTimeout(typed)
