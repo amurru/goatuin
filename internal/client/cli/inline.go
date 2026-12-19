@@ -295,7 +295,22 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
-	if !*plain && isTerminal(stdout) {
+	// The TUI needs a terminal for both directions. The shell widget can hand
+	// us a redirected stdin (a file or /dev/null) while the keyboard is still
+	// on the controlling terminal, so fall back to /dev/tty; without one,
+	// keep the line mode.
+	tuiInput := stdin
+	runTUI := !*plain && isTerminal(stdout)
+	if runTUI && !isTerminalInput(stdin) {
+		if tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0); err == nil {
+			defer tty.Close()
+			tuiInput = tty
+		} else {
+			runTUI = false
+		}
+	}
+
+	if runTUI {
 		// The tool permission prompt is the confirmation for a skill that
 		// embeds commands (its LoadSkill prompt says so), as upstream.
 		executor.Skills = makeSkillLoader(func(string) (bool, error) { return true, nil })
@@ -322,7 +337,7 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		app.Start(ctx)
 		defer app.Close()
 
-		if err := tui.Run(model, tui.ProgramOptions{Input: stdin, Output: stdout}); err != nil {
+		if err := tui.Run(model, tui.ProgramOptions{Input: tuiInput, Output: stdout}); err != nil {
 			fmt.Fprintf(stderr, "atuin-ai: failed running AI TUI: %v\n", err)
 			return 1
 		}
@@ -376,6 +391,12 @@ func runInline(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // isTerminal reports whether w is a terminal, for choosing the TUI.
 func isTerminal(w io.Writer) bool {
 	file, ok := w.(*os.File)
+	return ok && term.IsTerminal(int(file.Fd()))
+}
+
+// isTerminalInput reports whether r is a terminal usable as TUI input.
+func isTerminalInput(r io.Reader) bool {
+	file, ok := r.(*os.File)
 	return ok && term.IsTerminal(int(file.Fd()))
 }
 

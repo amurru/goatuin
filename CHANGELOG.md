@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Client: TUI with a redirected stdin**: pressing `?` from the shell widget could fail with `bubbletea: could not create cancelable reader: add reader to epoll interest list` when stdin was a non-terminal descriptor (a redirected file), even though the keyboard was still on the controlling terminal. The TUI now opens `/dev/tty` for input when stdin is not a terminal, and falls back to line mode when no terminal is available. Covered by a pty regression test that starts the binary with a regular file as stdin.
+
 ### Security
 
 ## [0.3.0] - 2026-12-19
